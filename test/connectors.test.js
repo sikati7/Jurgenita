@@ -11,8 +11,10 @@ const secretsDir = fs.mkdtempSync(path.join(os.tmpdir(), "jurgenita-secrets-"));
 const runtimeDir = fs.mkdtempSync(path.join(os.tmpdir(), "jurgenita-runtime-"));
 // Sauvegardes de droits (2b.4) : dossier propre à ce fichier de test, supprimé à la fin, même en cas d'échec.
 const sauvegardesDir = fs.mkdtempSync(path.join(os.tmpdir(), "jurgenita-connecteurs-sauvegardes-"));
-// Les variables META_* et co. s'appliquent à la première marque (resto-afrik).
+// Les variables META_* et co. s'appliquent à la marque désignée par
+// JURGENITA_ENV_MARQUE (resto-afrik), jamais d'après l'ordre des marques (V-03).
 Object.assign(process.env, {
+  JURGENITA_ENV_MARQUE: "resto-afrik",
   JURGENITA_SECRETS_DIR: secretsDir,
   JURGENITA_SECRETS_BACKUP_DIR: sauvegardesDir,
   JURGENITA_RUNTIME_DIR: runtimeDir,

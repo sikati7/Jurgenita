@@ -3,7 +3,7 @@
 Il y a deux sortes de connexions :
 
 - **Les vôtres** (clé Claude, Gmail, Agenda, Telegram) se règlent dans le fichier **`.env`** du dossier `jurgenita` (copiez `.env.example` en `.env`). Après chaque modification du `.env`, **relancez Jurgenita** : `Ctrl + C` puis `npm.cmd start`.
-- **Celles de chaque marque** (Instagram, Facebook, Meta Ads, avis Google, TikTok, LinkedIn) se saisissent dans **Profil → Accès de la marque**, après avoir choisi la marque en haut à droite. Elles sont gardées dans `data/secrets/`, hors de Git, dans un dossier réservé à votre compte (voir [la section 9](#9-protection-du-dossier-des-secrets)). Pour la première marque, vous pouvez aussi les mettre dans le `.env`.
+- **Celles de chaque marque** (Instagram, Facebook, Meta Ads, avis Google, TikTok, LinkedIn) se saisissent dans **Profil → Accès de la marque**, après avoir choisi la marque en haut à droite. Elles sont gardées dans `data/secrets/`, hors de Git, dans un dossier réservé à votre compte (voir [la section 9](#9-protection-du-dossier-des-secrets)). Vous pouvez aussi mettre les accès d'**une** marque dans le `.env`, à condition d'indiquer laquelle avec `JURGENITA_ENV_MARQUE=<identifiant de la marque>` (par exemple `JURGENITA_ENV_MARQUE=resto-afrik`). Sans cette ligne, ou si cette marque n'existe plus, les accès du `.env` ne sont attribués à aucune marque et un avertissement s'affiche au démarrage : ils ne passent jamais à une autre marque, quel que soit l'ordre des marques.
 
 L'onglet **Profil → Connexions** indique ce qui est branché pour la marque active.
 

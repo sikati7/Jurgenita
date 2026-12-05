@@ -1,6 +1,8 @@
 // Les marques (clients) gérées par Jurgenita et la configuration de leurs
 // connexions. Les jetons sont gardés dans data/secrets/brands/, hors de Git.
-// Pour la première marque, les variables du .env servent de valeurs par défaut.
+// Les accès du .env (META_*, TIKTOK_*, LINKEDIN_*, GOOGLE_BUSINESS_LOCATION)
+// ne s'appliquent qu'à la marque désignée explicitement par JURGENITA_ENV_MARQUE
+// (V-03) : jamais à une marque choisie d'après sa position dans la liste.
 import fs from "node:fs";
 import path from "node:path";
 import { randomBytes } from "node:crypto";
@@ -31,7 +33,10 @@ export function create({ nom, couleur }) {
   // Un identifiant dont le fichier d'accès existe encore (orphelin laissé par
   // une ancienne version) n'est jamais réutilisé : la nouvelle marque
   // n'hérite pas d'anciens accès, et l'orphelin n'est ni modifié ni supprimé.
-  for (let i = 2; brands.some((b) => b.id === id) || fs.existsSync(secretFile(id)); i++) id = `${base}-${i}`;
+  // De même, l'identifiant désigné par JURGENITA_ENV_MARQUE n'est jamais
+  // attribué à une marque créée : elle hériterait des accès du .env (V-03).
+  const reserve = envBrandSetting();
+  for (let i = 2; brands.some((b) => b.id === id) || fs.existsSync(secretFile(id)) || id === reserve; i++) id = `${base}-${i}`;
   const brand = { id, nom: nom.trim(), couleur: couleur || "#4fd8ff" };
   store.write("brands", [...brands, brand]);
   const template = store.read("profile", defaultId());
@@ -251,9 +256,52 @@ export function secretsHealth() {
   };
 }
 
+// ---------------------------------------------------------------------------
+// Accès du .env (V-03). Ils ne sont associés qu'à la marque dont l'identifiant
+// figure dans JURGENITA_ENV_MARQUE. Sans cette variable, avec une valeur mal
+// formée ou une marque inexistante (retirée, par exemple), la configuration
+// est ambiguë : les accès du .env ne sont attribués à AUCUNE marque. L'ordre
+// des marques, la marque par défaut, l'ajout ou le retrait d'une marque n'y
+// changent jamais rien.
+// ---------------------------------------------------------------------------
+export const ENV_BRAND_VAR = "JURGENITA_ENV_MARQUE";
+export const ENV_CREDENTIAL_VARS = [
+  "META_ACCESS_TOKEN", "META_IG_USER_ID", "META_PAGE_ID", "META_AD_ACCOUNT_ID",
+  "GOOGLE_BUSINESS_LOCATION", "TIKTOK_ACCESS_TOKEN", "LINKEDIN_ACCESS_TOKEN", "LINKEDIN_ORG_ID",
+];
+const envBrandSetting = () => String(process.env[ENV_BRAND_VAR] || "").trim();
+
+// { etat: "aucun" | "associe" | "non_associe" | "invalide" | "marque_inconnue", marque, variables }
+// `variables` : noms des variables d'accès renseignées (jamais leurs valeurs).
+export function envCredentials() {
+  const variables = ENV_CREDENTIAL_VARS.filter((v) => String(process.env[v] || "").trim());
+  if (!variables.length) return { etat: "aucun", marque: null, variables };
+  const marque = envBrandSetting();
+  if (!marque) return { etat: "non_associe", marque: null, variables };
+  if (!/^[a-z0-9-]{1,40}$/.test(marque)) return { etat: "invalide", marque: null, variables };
+  if (!list().some((b) => b.id === marque)) return { etat: "marque_inconnue", marque: null, variables };
+  return { etat: "associe", marque, variables };
+}
+
+// Un seul avertissement par situation, sans aucune valeur secrète.
+let envWarned = null;
+function warnEnvCredentials(state) {
+  const key = `${state.etat}:${envBrandSetting()}`;
+  if (state.etat === "aucun" || state.etat === "associe" || envWarned === key) return;
+  envWarned = key;
+  const why = {
+    non_associe: `${ENV_BRAND_VAR} n'est pas défini`,
+    invalide: `${ENV_BRAND_VAR} n'est pas un identifiant de marque valide`,
+    marque_inconnue: `${ENV_BRAND_VAR} désigne une marque qui n'existe pas (ou plus)`,
+  }[state.etat];
+  console.warn(`[accès] Les accès du .env (${state.variables.join(", ")}) ne sont associés à aucune marque : ${why}. Indiquez la marque concernée, par exemple ${ENV_BRAND_VAR}=${list().map((b) => b.id).join(" ou ")}, puis relancez Jurgenita.`);
+}
+
 // Configuration complète des connexions d'une marque.
 export function config(id) {
-  const env = id === defaultId() ? process.env : {};
+  const state = envCredentials();
+  warnEnvCredentials(state);
+  const env = state.etat === "associe" && state.marque === id ? process.env : {};
   const s = readSecrets(id);
   return {
     meta: {
