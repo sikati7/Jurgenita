@@ -7,6 +7,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { randomBytes } from "node:crypto";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const DATA_DIR = path.join(here, "..", "data");
@@ -49,9 +50,14 @@ export function write(name, value, brand) {
   return value;
 }
 
+// L'identifiant est toujours généré ici, unique dans la liste : un identifiant
+// fourni avec l'élément est ignoré (sinon deux éléments pourraient partager le
+// même identifiant, et une opération sur l'un toucherait l'autre).
 export function append(name, item, brand) {
   const list = read(name, brand);
-  const withId = { id: `${name[0]}${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`, ...item };
+  let id;
+  do id = `${name[0]}${Date.now().toString(36)}${randomBytes(4).toString("hex")}`; while (list.some((x) => x.id === id));
+  const withId = { ...item, id };
   list.push(withId);
   write(name, list, brand);
   return withId;

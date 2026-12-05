@@ -18,10 +18,16 @@
 //    pu être acceptée. Vous confirmez vous-même s'il est publié ou non.
 // Republier un contenu déjà publié demande une procédure explicite
 // (prepareRepublication), qui le renvoie dans le circuit de validation.
+//
+// Approbation liée au contenu (V-08) : publishNow et le programmateur refusent
+// tout contenu dont l'approbation est absente ou ne correspond plus à sa
+// version actuelle (empreinte SHA-256, voir approbation.js). Le contenu est
+// alors renvoyé à une nouvelle validation, jamais publié.
 import { randomUUID } from "node:crypto";
 import * as brands from "./brands.js";
 import * as sources from "./sources.js";
 import * as meta from "./connectors/meta.js";
+import { approbationValide, statutApresRetrait } from "./approbation.js";
 
 // Statuts d'un contenu, dans l'ordre du circuit de validation.
 export const STATUTS = ["idée", "brouillon", "en validation", "modifs demandées", "approuvé", "publication en cours", "publié", "à vérifier", "à publier manuellement", "échec"];
@@ -56,22 +62,36 @@ export function acquerirVerrou(brand, id, dest) {
 }
 
 export const verrouille = (brand, id, dest) => verrous.has(cle(brand, id, dest));
+
+// V-08 : contenu « approuvé » sans approbation valide (ancienne donnée, contenu
+// modifié, empreinte altérée) → renvoyé à une nouvelle validation.
+const APPROBATION_INVALIDE = "Approbation absente ou ne correspondant plus à ce contenu : il doit être de nouveau approuvé avant publication.";
+function renvoyerEnValidation(brand, item) {
+  const statut = statutApresRetrait(item.approbation);
+  sources.updateCalendarItem(brand, item.id, { statut, approbation: null, erreur: APPROBATION_INVALIDE });
+  return statut;
+}
 const verrouilleContenu = (brand, id) => [...verrous.keys()].some((k) => { const [b, i] = JSON.parse(k); return b === brand && i === id; });
 
 // ---------------------------------------------------------------------------
 // Publication (chemin unique : programmateur et bouton « Publier maintenant »).
 // ---------------------------------------------------------------------------
 export async function publishNow(brand, id) {
-  const item = sources.calendar(brand).find((x) => x.id === id);
+  // État actuel, relu ici ; identifiant en double → 409, rien n'est publié.
+  const item = sources.calendarItem(brand, id);
   if (!item) throw erreur(404, "Contenu introuvable");
   if (item.statut === EN_COURS) throw erreur(409, DEJA_EN_COURS);
   if (item.statut === "publié") throw erreur(409, "Ce contenu est déjà publié. Pour le publier à nouveau, utilisez « Préparer une nouvelle publication ».");
   if (item.statut === A_VERIFIER) throw erreur(409, "Le résultat de la dernière publication est incertain : vérifiez sur le réseau social et indiquez s'il est publié avant toute nouvelle tentative.");
   if (item.statut !== "approuvé") throw erreur(400, "Seul un contenu approuvé peut être publié");
   if (item.demo) throw erreur(400, "Contenu de démonstration : il n'est jamais publié pour de vrai");
+  if (!approbationValide(item)) {
+    const statut = renvoyerEnValidation(brand, item);
+    throw Object.assign(erreur(409, `${APPROBATION_INVALIDE} Statut : « ${statut} ».`), { approbationInvalide: true });
+  }
   const cfg = brands.config(brand).meta;
   if (!meta.canPublish(cfg, item.plateforme)) {
-    throw erreur(400, `${item.plateforme} n'est pas connecté pour publier automatiquement : publiez-le à la main`);
+    throw Object.assign(erreur(400, `${item.plateforme} n'est pas connecté pour publier automatiquement : publiez-le à la main`), { nonConnecte: true });
   }
   const dest = destination(cfg, item.plateforme);
   // Les contrôles ci-dessus, le verrou et l'état durable ci-dessous s'exécutent
@@ -114,10 +134,11 @@ export function recupererPublicationsInterrompues() {
   for (const brand of brands.list()) {
     for (const item of sources.calendar(brand.id)) {
       if (item.statut !== EN_COURS || verrouilleContenu(brand.id, item.id)) continue;
-      sources.updateCalendarItem(brand.id, item.id, {
+      const repriseFaite = sources.updateCalendarItemIf(brand.id, item.id, (x) => x.statut === EN_COURS && !verrouilleContenu(brand.id, x.id), {
         statut: A_VERIFIER,
         erreur: `Publication interrompue (arrêt ou redémarrage de Jurgenita pendant l'envoi) : elle a peut-être été acceptée. Vérifiez sur ${item.plateforme} avant toute nouvelle tentative.`,
       });
+      if (!repriseFaite) continue;
       repris.push({ marque: brand.id, nom: brand.nom, id: item.id, plateforme: item.plateforme, sujet: item.sujet });
     }
   }
@@ -126,7 +147,7 @@ export function recupererPublicationsInterrompues() {
 
 // Après vérification sur le réseau social : vous indiquez le résultat réel.
 export function resolveUncertain(brand, id, { publie, post_id } = {}) {
-  const item = sources.calendar(brand).find((x) => x.id === id);
+  const item = sources.calendarItem(brand, id);
   if (!item) throw erreur(404, "Contenu introuvable");
   if (item.statut !== A_VERIFIER) throw erreur(409, "Ce contenu n'attend pas de vérification");
   if (publie === true) {
@@ -142,11 +163,11 @@ export function resolveUncertain(brand, id, { publie, post_id } = {}) {
 // repart en brouillon (donc repasse par la validation) ; la publication
 // précédente est conservée dans l'historique.
 export function prepareRepublication(brand, id) {
-  const item = sources.calendar(brand).find((x) => x.id === id);
+  const item = sources.calendarItem(brand, id);
   if (!item) throw erreur(404, "Contenu introuvable");
   if (item.statut !== "publié") throw erreur(409, "Seul un contenu publié peut être préparé pour une nouvelle publication");
   const precedentes = [...(Array.isArray(item.publications_precedentes) ? item.publications_precedentes : []), { post_id: item.post_id || "", publie_le: item.publie_le || "" }];
-  return sources.updateCalendarItem(brand, id, { statut: "brouillon", post_id: "", publie_le: "", verifie_manuellement: false, publications_precedentes: precedentes });
+  return sources.updateCalendarItem(brand, id, { statut: "brouillon", post_id: "", publie_le: "", verifie_manuellement: false, publications_precedentes: precedentes, approbation: null });
 }
 
 // Modification ou suppression d'un contenu depuis l'interface : interdites
@@ -154,7 +175,7 @@ export function prepareRepublication(brand, id) {
 // (procédures dédiées ci-dessus) ; les statuts de publication ne se posent
 // jamais à la main.
 export function verifierModification(brand, id, changes = {}) {
-  const item = sources.calendar(brand).find((x) => x.id === id);
+  const item = sources.calendarItem(brand, id); // 409 si l'identifiant est en double
   if (!item) return;
   if (item.statut === EN_COURS || verrouilleContenu(brand, id)) throw erreur(409, "Publication en cours pour ce contenu : il ne peut pas être modifié ni supprimé pour l'instant.");
   if (!("statut" in changes) || changes.statut === item.statut) return;
@@ -169,6 +190,12 @@ export function verifierModification(brand, id, changes = {}) {
 const due = (item, now) => item.statut === "approuvé" && item.date && new Date(`${item.date}T${item.heure || "09:00"}`) <= now;
 
 // Appelé chaque minute. `notify` reçoit un texte à envoyer sur Telegram.
+//
+// Aucune décision n'est prise sur la liste lue au début du passage (P-1) :
+// chaque contenu est relu juste avant d'être traité, car un passage attend le
+// réseau social et le contenu a pu changer entre-temps (réapprobation,
+// publication manuelle, modification). Le contrôle d'approbation (V-08) est
+// fait uniquement par publishNow, sur cet état relu.
 export async function tick(notify = async () => {}, now = new Date()) {
   const done = [];
   for (const r of recupererPublicationsInterrompues()) {
@@ -176,28 +203,54 @@ export async function tick(notify = async () => {}, now = new Date()) {
     done.push({ marque: r.marque, id: r.id, statut: A_VERIFIER });
   }
   for (const brand of brands.list()) {
-    const cfg = brands.config(brand.id).meta;
-    for (const item of sources.calendar(brand.id).filter((x) => due(x, now))) {
+    const ids = [...new Set(sources.calendar(brand.id).filter((x) => due(x, now)).map((x) => x.id))];
+    for (const id of ids) {
+      let item;
+      try {
+        item = sources.calendarItem(brand.id, id);
+      } catch {
+        continue; // identifiant en double : rien n'est touché
+      }
+      if (!item || !due(item, now)) continue;
       // Les contenus de démonstration ne partent jamais sur un vrai compte.
-      if (item.demo || !meta.canPublish(cfg, item.plateforme)) {
-        sources.updateCalendarItem(brand.id, item.id, { statut: "à publier manuellement" });
-        await notify(`⏰ ${brand.nom} — c'est l'heure de publier sur ${item.plateforme} : « ${item.sujet} »\n\n${item.legende || ""}`);
-        done.push({ marque: brand.id, id: item.id, statut: "à publier manuellement" });
+      if (item.demo) {
+        const fait = sources.updateCalendarItemIf(brand.id, id, (x) => x.demo && due(x, now), { statut: "à publier manuellement" });
+        if (fait) {
+          await notify(`⏰ ${brand.nom} — c'est l'heure de publier sur ${item.plateforme} : « ${item.sujet} »\n\n${item.legende || ""}`);
+          done.push({ marque: brand.id, id, statut: "à publier manuellement" });
+        }
         continue;
       }
       try {
-        await publishNow(brand.id, item.id);
+        await publishNow(brand.id, id);
         await notify(`✅ ${brand.nom} — publié sur ${item.plateforme} : « ${item.sujet} »`);
-        done.push({ marque: brand.id, id: item.id, statut: "publié" });
+        done.push({ marque: brand.id, id, statut: "publié" });
       } catch (err) {
-        // Déjà pris en charge par une autre demande (verrou, statut) : rien à faire.
-        if (err.status === 409) continue;
+        // V-08 : approbation absente ou périmée → publishNow a renvoyé le contenu en validation.
+        if (err.approbationInvalide) {
+          const statut = sources.calendarItem(brand.id, id)?.statut;
+          await notify(`⚠ ${brand.nom} — « ${item.sujet} » (${item.plateforme}) n'a pas été publié : son approbation ne correspond pas au contenu actuel. Il est repassé « ${statut} ».`);
+          done.push({ marque: brand.id, id, statut });
+          continue;
+        }
+        // Compte non connecté : publication à faire à la main, seulement si le
+        // contenu est toujours approuvé, avec une approbation valide.
+        if (err.nonConnecte) {
+          const fait = sources.updateCalendarItemIf(brand.id, id, (x) => x.statut === "approuvé" && approbationValide(x), { statut: "à publier manuellement" });
+          if (fait) {
+            await notify(`⏰ ${brand.nom} — c'est l'heure de publier sur ${item.plateforme} : « ${item.sujet} »\n\n${item.legende || ""}`);
+            done.push({ marque: brand.id, id, statut: "à publier manuellement" });
+          }
+          continue;
+        }
+        // Déjà pris en charge par une autre demande (verrou, statut), ou plus approuvé : rien à faire.
+        if (err.status === 409 || err.status === 400 || err.status === 404) continue;
         // publishNow a déjà enregistré « échec » ou « à vérifier » : on ne l'écrase pas.
-        const statut = sources.calendar(brand.id).find((x) => x.id === item.id)?.statut || "échec";
+        const statut = sources.calendarItem(brand.id, id)?.statut || "échec";
         await notify(statut === A_VERIFIER
           ? `⚠ ${brand.nom} — résultat incertain sur ${item.plateforme} : « ${item.sujet} ». Vérifiez si elle est en ligne avant toute nouvelle tentative.`
           : `⚠ ${brand.nom} — échec de publication sur ${item.plateforme} : ${err.message}`);
-        done.push({ marque: brand.id, id: item.id, statut });
+        done.push({ marque: brand.id, id, statut });
       }
     }
   }

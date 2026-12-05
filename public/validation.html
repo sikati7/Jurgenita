@@ -53,14 +53,16 @@
 
     const when = (x) => new Date(`${x.date}T${x.heure || "09:00"}`).toLocaleString("fr-FR", { weekday: "long", day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" });
 
-    async function decide(id, decision, commentaire, buttons) {
+    // V-08 : la décision porte sur la version affichée (son empreinte).
+    async function decide(id, version, decision, commentaire, buttons) {
       buttons.forEach((b) => (b.disabled = true));
       const res = await fetch(`/api/validation/${encodeURIComponent(token)}`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ id, decision, commentaire }),
+        body: JSON.stringify({ id, version, decision, commentaire }),
       });
       const data = await res.json().catch(() => ({}));
+      if (res.status === 409) { alert(data.erreur || "Ce contenu a changé : la page va se recharger."); load(); return; }
       if (!res.ok) { alert(data.erreur || "Erreur"); buttons.forEach((b) => (b.disabled = false)); return; }
       load();
     }
@@ -70,10 +72,10 @@
       const comment = el("textarea", { placeholder: "Votre commentaire (facultatif)" });
       const approve = el("button", { class: "approve" }, "✓ Valider");
       const change = el("button", {}, "✎ Demander une modification");
-      approve.addEventListener("click", () => decide(x.id, "approuver", comment.value, [approve, change]));
+      approve.addEventListener("click", () => decide(x.id, x.version, "approuver", comment.value, [approve, change]));
       change.addEventListener("click", () => {
         if (!comment.value.trim()) { comment.focus(); comment.placeholder = "Indiquez ce qu'il faut modifier"; return; }
-        decide(x.id, "modifier", comment.value, [approve, change]);
+        decide(x.id, x.version, "modifier", comment.value, [approve, change]);
       });
       const label = { "en validation": "En attente de votre avis", "modifs demandées": "Modification demandée", "approuvé": "Validé", "publié": "Publié" }[x.statut] || x.statut;
       return el("div", { class: "card" },

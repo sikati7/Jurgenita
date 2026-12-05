@@ -9,6 +9,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { nouvelleApprobation, appliquerChangements } from "../src/approbation.js";
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "jurgenita-v04-"));
@@ -66,7 +67,11 @@ after(() => {
 });
 
 const HIER = "2026-01-01";
-const contenu = (id, plateforme = "Facebook", extra = {}) => ({ id, date: HIER, heure: "10:00", plateforme, format: "Post", sujet: `Sujet ${id}`, legende: `Légende ${id}`, image_url: plateforme === "Instagram" ? "https://img.example/fictive.jpg" : "", statut: "approuvé", ...extra });
+// Un contenu « approuvé » porte une approbation liée à sa version exacte (V-08).
+const contenu = (id, plateforme = "Facebook", extra = {}) => {
+  const x = { id, date: HIER, heure: "10:00", plateforme, format: "Post", sujet: `Sujet ${id}`, legende: `Légende ${id}`, image_url: plateforme === "Instagram" ? "https://img.example/fictive.jpg" : "", statut: "approuvé", ...extra };
+  return x.statut === "approuvé" && !("approbation" in extra) ? { ...x, approbation: nouvelleApprobation(x, "agence") } : x;
+};
 const etat = (id) => sources.calendar(BRAND).find((x) => x.id === id);
 const MAINTENANT = new Date("2026-06-01T12:00:00");
 
@@ -216,7 +221,7 @@ test("V-04 (10) : un contenu publié ne repart jamais sans procédure explicite 
   assert.equal(r.statut, "brouillon");
   assert.equal(r.publications_precedentes[0].post_id, premier);
   await assert.rejects(publisher.publishNow(BRAND, "c1"), (e) => e.status === 400, "un brouillon n'est pas publié");
-  sources.updateCalendarItem(BRAND, "c1", { statut: "approuvé" });
+  sources.updateCalendarItem(BRAND, "c1", appliquerChangements(etat("c1"), { statut: "approuvé" })); // nouvelle approbation explicite
   await publisher.publishNow(BRAND, "c1");
   assert.equal(publications().length, 2, "seconde publication volontaire seulement après la procédure");
 });

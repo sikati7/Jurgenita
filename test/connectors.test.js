@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { nouvelleApprobation } from "../src/approbation.js";
 
 const secretsDir = fs.mkdtempSync(path.join(os.tmpdir(), "jurgenita-secrets-"));
 const runtimeDir = fs.mkdtempSync(path.join(os.tmpdir(), "jurgenita-runtime-"));
@@ -185,10 +186,12 @@ test("Les accès de la première marque ne s'appliquent pas aux autres", () => {
 // ---------- Publication programmée ----------
 
 test("Publication programmée : publie, signale le manuel et les échecs", async () => {
+  // Contenus approuvés : approbation liée à leur version exacte (V-08).
+  const approuve = (x) => ({ ...x, approbation: nouvelleApprobation(x, "agence") });
   store.write("calendar", [
-    { id: "p1", date: "2026-01-01", heure: "10:00", plateforme: "Instagram", format: "Reel", sujet: "A", legende: "a", image_url: "https://img.example/a.jpg", statut: "approuvé" },
-    { id: "p2", date: "2026-01-01", heure: "10:00", plateforme: "TikTok", format: "Vidéo", sujet: "B", legende: "b", image_url: "", statut: "approuvé" },
-    { id: "p3", date: "2026-01-01", heure: "10:00", plateforme: "Instagram", format: "Photo", sujet: "C", legende: "c", image_url: "", statut: "approuvé" },
+    approuve({ id: "p1", date: "2026-01-01", heure: "10:00", plateforme: "Instagram", format: "Reel", sujet: "A", legende: "a", image_url: "https://img.example/a.jpg", statut: "approuvé" }),
+    approuve({ id: "p2", date: "2026-01-01", heure: "10:00", plateforme: "TikTok", format: "Vidéo", sujet: "B", legende: "b", image_url: "", statut: "approuvé" }),
+    approuve({ id: "p3", date: "2026-01-01", heure: "10:00", plateforme: "Instagram", format: "Photo", sujet: "C", legende: "c", image_url: "", statut: "approuvé" }),
     { id: "p4", date: "2026-01-01", heure: "10:00", plateforme: "Instagram", format: "Photo", sujet: "D", legende: "d", image_url: "https://img.example/d.jpg", statut: "en validation" },
     { id: "p5", date: "2099-01-01", heure: "10:00", plateforme: "Facebook", format: "Post", sujet: "E", legende: "e", image_url: "", statut: "approuvé" },
     { id: "p6", demo: true, date: "2026-01-01", heure: "10:00", plateforme: "Facebook", format: "Post", sujet: "F", legende: "f", image_url: "", statut: "approuvé" },

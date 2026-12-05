@@ -40,6 +40,7 @@ const brands = await import("./src/brands.js");
 const sources = await import("./src/sources.js");
 const publisher = await import("./src/publisher.js");
 const security = await import("./src/security.js");
+const approbation = await import("./src/approbation.js");
 const google = await import("./src/connectors/google.js");
 const meta = await import("./src/connectors/meta.js");
 const telegram = await import("./src/connectors/telegram.js");
@@ -236,13 +237,18 @@ const routes = {
   },
 
   // Calendrier, validation et publication
-  "POST /api/calendar": (body, brand) => store.append("calendar", { statut: "idée", heure: "18:00", legende: "", image_url: "", ...body }, brand),
+  // V-08 : le champ `approbation` n'est jamais accepté depuis une requête, ni
+  // l'identifiant `id` (généré côté serveur, unique : aucun doublon possible).
+  "POST /api/calendar": (body, brand) => { const { approbation: _a, id: _id, ...contenu } = body; return store.append("calendar", { statut: "idée", heure: "18:00", legende: "", image_url: "", ...contenu }, brand); },
   "POST /api/calendar/update": (body, brand) => {
     const { id, ...changes } = body;
     if (changes.statut && !publisher.STATUTS.includes(changes.statut)) throw fail(400, "Statut inconnu");
     if (changes.statut === "publié") throw fail(400, "Utilisez « Publier maintenant »");
     publisher.verifierModification(brand, id, changes); // V-04 : rien pendant une publication, statut de publication figé
-    return sources.updateCalendarItem(brand, id, changes);
+    const item = sources.calendarItem(brand, id); // 409 si l'identifiant est en double
+    if (!item) throw fail(404, "Contenu introuvable");
+    // V-08 : approbation liée à la version approuvée (posée, conservée ou retirée ici seulement).
+    return sources.updateCalendarItem(brand, id, approbation.appliquerChangements(item, changes));
   },
   "POST /api/calendar/delete": (body, brand) => (publisher.verifierModification(brand, body.id), sources.removeCalendarItem(brand, body.id), { ok: true }),
   "POST /api/calendar/publish": (body, brand) => publisher.publishNow(brand, body.id),
@@ -289,16 +295,21 @@ async function handleValidation(req, res, url) {
     return send(res, 200, {
       marque: brand.nom,
       contenus: sources.calendar(brand.id).filter((x) => VALIDATION_VISIBLE.includes(x.statut))
-        .map(({ id, date, heure, plateforme, format, sujet, legende, image_url, statut, commentaire_client }) => ({ id, date, heure, plateforme, format, sujet, legende, image_url, statut, commentaire_client })),
+        .map((x) => ({ id: x.id, date: x.date, heure: x.heure, plateforme: x.plateforme, format: x.format, sujet: x.sujet, legende: x.legende, image_url: x.image_url, statut: x.statut, commentaire_client: x.commentaire_client, version: approbation.empreinte(x) })),
     });
   }
   const body = await readBody(req);
-  const item = sources.calendar(brand.id).find((x) => x.id === body.id);
+  const item = sources.calendarItem(brand.id, body.id); // 409 si l'identifiant est en double
   if (!item || item.statut !== "en validation") return send(res, 400, { erreur: "Ce contenu n'attend pas de validation" });
   if (!["approuver", "modifier"].includes(body.decision)) return send(res, 400, { erreur: "Décision inconnue" });
+  // V-08 : la décision porte sur la version affichée au client ; si le contenu a changé depuis, rien n'est enregistré.
+  if (typeof body.version !== "string" || body.version !== approbation.empreinte(item)) {
+    return send(res, 409, { erreur: "Ce contenu a été modifié depuis son affichage : rechargez la page pour voir la version actuelle avant de décider." });
+  }
   const commentaire = String(body.commentaire || "").slice(0, 2000);
   const updated = sources.updateCalendarItem(brand.id, item.id, {
     statut: body.decision === "approuver" ? "approuvé" : "modifs demandées",
+    approbation: body.decision === "approuver" ? approbation.nouvelleApprobation(item, "client") : null,
     commentaire_client: commentaire,
   });
   await notify(`${body.decision === "approuver" ? "👍" : "✏️"} ${brand.nom} — le client a ${body.decision === "approuver" ? "approuvé" : "demandé des modifications sur"} « ${item.sujet} »${commentaire ? `\n« ${commentaire} »` : ""}`);

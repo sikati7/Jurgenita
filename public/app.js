@@ -41,7 +41,7 @@ async function api(path, body, method = body === undefined ? "GET" : "POST") {
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.erreur || `Erreur ${res.status}`);
+  if (!res.ok) throw Object.assign(new Error(data.erreur || `Erreur ${res.status}`), { status: res.status });
   return data;
 }
 
@@ -650,6 +650,14 @@ function editCalendarItem(id) {
     image_url: el("input", { value: x.image_url || "", placeholder: "https://… (obligatoire pour publier sur Instagram)" }),
   };
   const values = () => Object.fromEntries(Object.entries(f).map(([k, input]) => [k, input.value]));
+  // V-08 (P-3) : comparaison avec les valeurs initiales du formulaire, déjà
+  // normalisées par le navigateur ; seuls les champs réellement modifiés sont
+  // envoyés (voir edition.js). La date et l'heure ne sont pas couvertes par l'approbation.
+  const initial = values();
+  const contenuModifie = () => JurgenitaEdition.contenuModifie(initial, values());
+  const approbationTexte = x.approbation
+    ? `Approuvé par ${x.approbation.par === "client" ? "le client" : "l'agence"} le ${fmtDate(x.approbation.le)}.`
+    : x.statut === "approuvé" ? "Approbation à renouveler : ce contenu ne porte pas d'approbation valide et ne sera pas publié." : null;
   const act = (label, cls, fn) => el("button", { class: `btn small ${cls}`, type: "button", onclick: async (e) => {
     const button = e.currentTarget;
     button.disabled = true;
@@ -658,10 +666,20 @@ function editCalendarItem(id) {
       await renderCalendar();
       // L'éditeur reflète le nouveau statut, sauf si le contenu a été supprimé ou l'éditeur fermé.
       if (!box.classList.contains("hidden") && calendarItems.some((i) => i.id === id)) return editCalendarItem(id);
-    } catch (err) { toast(err.message); }
+    } catch (err) {
+      // P-4 : un refus 409 signifie que l'état du serveur a changé (approbation
+      // retirée, publication en cours…) : on recharge et on réaffiche le contenu.
+      if (err.status === 409) {
+        await renderCalendar().catch(() => {});
+        if (!box.classList.contains("hidden") && calendarItems.some((i) => i.id === id)) editCalendarItem(id);
+        toast(/approbation|approuvé/i.test(err.message) ? `Nouvelle approbation nécessaire : ${err.message}` : err.message);
+        return;
+      }
+      toast(err.message);
+    }
     button.disabled = false;
   } }, label);
-  const save = (extra = {}) => api("/api/calendar/update", { id, ...values(), ...extra });
+  const save = (extra = {}) => api("/api/calendar/update", { id, ...JurgenitaEdition.champsModifies(initial, values()), ...extra });
   // V-04 : statuts posés uniquement par la publication (procédures dédiées ci-dessous).
   const enCours = x.statut === "publication en cours";
   const statutPublication = ["publication en cours", "publié", "à vérifier"].includes(x.statut);
@@ -670,18 +688,25 @@ function editCalendarItem(id) {
     el("div", { class: "row" }, el("h3", { class: "sub", style: "margin:0" }, "Contenu"), statut(x.statut)),
     x.commentaire_client ? el("p", { class: "summary panel", style: "margin:12px 0" }, `Commentaire du client : « ${x.commentaire_client} »`) : null,
     x.erreur ? el("p", { class: "over" }, x.erreur) : null,
+    approbationTexte ? el("p", { class: "muted", style: "margin:8px 0" }, approbationTexte) : null,
+    x.statut === "approuvé" ? el("p", { class: "over", style: "margin:8px 0" }, `Modifier la plateforme, le format, le sujet, la légende ou l'image retire l'approbation : le contenu repassera ${x.approbation?.par === "agence" ? "« brouillon »" : "« en validation »"}. La date et l'heure peuvent être changées librement.`) : null,
     el("div", { class: "form", style: "margin:12px 0" },
       el("div", { class: "form-row" }, el("label", {}, "Date", f.date), el("label", {}, "Heure", f.heure), el("label", {}, "Plateforme", f.plateforme), el("label", {}, "Format", f.format)),
       el("label", {}, "Sujet", f.sujet),
       el("label", {}, "Légende", f.legende),
       el("label", {}, "Image (URL publique)", f.image_url)),
     el("div", { class: "meta" },
-      !enCours ? act("Enregistrer", "", async () => { await save(); toast("Contenu enregistré"); }) : el("p", { class: "muted" }, "Publication en cours : patientez quelques instants."),
+      !enCours ? act("Enregistrer", "", async () => {
+        if (x.statut === "approuvé" && contenuModifie() && !confirm("Ce contenu est approuvé. L'enregistrer avec ces modifications retire l'approbation : il devra être de nouveau approuvé. Continuer ?")) return;
+        const r = await save();
+        toast(x.statut === "approuvé" && r.statut !== "approuvé" ? `Contenu enregistré : approbation retirée (${r.statut})` : "Contenu enregistré");
+      }) : el("p", { class: "muted" }, "Publication en cours : patientez quelques instants."),
       ["idée", "brouillon", "modifs demandées"].includes(x.statut) ? act("Envoyer en validation au client", "gold", async () => { await save({ statut: "en validation" }); toast("En attente du client"); }) : null,
       x.statut !== "approuvé" && !statutPublication ? act("Approuver moi-même", "", async () => { await save({ statut: "approuvé" }); toast("Approuvé : il partira à l'heure prévue"); }) : null,
       x.statut === "approuvé" ? act("Publier maintenant", "primary", async () => {
+        // V-08 : on publie la version approuvée, jamais une modification non approuvée.
+        if (contenuModifie()) { toast("Modifications non approuvées : enregistrez-les (l'approbation sera retirée) ou annulez-les avant de publier."); return; }
         if (!confirm(`Publier maintenant sur ${x.plateforme} ?`)) return;
-        await save();
         await api("/api/calendar/publish", { id });
         toast("Publié !");
       }) : null,

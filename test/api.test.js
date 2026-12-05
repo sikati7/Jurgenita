@@ -188,10 +188,10 @@ test("le client valide un contenu avec son lien secret", async () => {
   const pending = body.contenus.find((x) => x.statut === "en validation");
   assert.ok(pending);
 
-  assert.equal((await call(`/api/validation/${token}`, { id: pending.id, decision: "supprimer" })).status, 400);
-  const ok = await call(`/api/validation/${token}`, { id: pending.id, decision: "modifier", commentaire: "Plus de couleurs" });
+  assert.equal((await call(`/api/validation/${token}`, { id: pending.id, version: pending.version, decision: "supprimer" })).status, 400);
+  const ok = await call(`/api/validation/${token}`, { id: pending.id, version: pending.version, decision: "modifier", commentaire: "Plus de couleurs" });
   assert.equal(ok.body.statut, "modifs demandées");
-  assert.equal((await call(`/api/validation/${token}`, { id: pending.id, decision: "approuver" })).status, 400, "une seule décision par passage en validation");
+  assert.equal((await call(`/api/validation/${token}`, { id: pending.id, version: pending.version, decision: "approuver" })).status, 400, "une seule décision par passage en validation");
   const item = (await call("/api/data/calendar", undefined, "GET", "kora")).body.find((x) => x.id === pending.id);
   assert.equal(item.commentaire_client, "Plus de couleurs");
 });

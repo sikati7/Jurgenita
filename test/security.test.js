@@ -174,7 +174,7 @@ test("le client ne peut valider que depuis sa propre page de validation", async 
   const apiPath = `/api${link.chemin}`;
   const { body: list } = await raw("GET", apiPath).then((r) => ({ body: JSON.parse(r.text) }));
   const pending = list.contenus.find((x) => x.statut === "en validation");
-  const decision = JSON.stringify({ id: pending.id, decision: "approuver" });
+  const decision = JSON.stringify({ id: pending.id, version: pending.version, decision: "approuver" });
 
   for (const [name, build] of ATTACKS) {
     const res = await raw("POST", apiPath, build(decision));
@@ -184,7 +184,7 @@ test("le client ne peut valider que depuis sa propre page de validation", async 
   assert.equal(still.statut, "en validation");
 
   // Depuis sa page (même site), le client valide normalement.
-  const ok = await json("POST", apiPath, { id: pending.id, decision: "approuver" }, { origin: `http://127.0.0.1:${port}`, "sec-fetch-site": "same-origin" });
+  const ok = await json("POST", apiPath, { id: pending.id, version: pending.version, decision: "approuver" }, { origin: `http://127.0.0.1:${port}`, "sec-fetch-site": "same-origin" });
   assert.equal(ok.status, 200);
   assert.equal(ok.body.statut, "approuvé");
 });
