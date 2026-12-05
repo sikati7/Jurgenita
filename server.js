@@ -241,10 +241,14 @@ const routes = {
     const { id, ...changes } = body;
     if (changes.statut && !publisher.STATUTS.includes(changes.statut)) throw fail(400, "Statut inconnu");
     if (changes.statut === "publié") throw fail(400, "Utilisez « Publier maintenant »");
+    publisher.verifierModification(brand, id, changes); // V-04 : rien pendant une publication, statut de publication figé
     return sources.updateCalendarItem(brand, id, changes);
   },
-  "POST /api/calendar/delete": (body, brand) => (sources.removeCalendarItem(brand, body.id), { ok: true }),
+  "POST /api/calendar/delete": (body, brand) => (publisher.verifierModification(brand, body.id), sources.removeCalendarItem(brand, body.id), { ok: true }),
   "POST /api/calendar/publish": (body, brand) => publisher.publishNow(brand, body.id),
+  // V-04 : résultat incertain vérifié par vous, et nouvelle publication explicite.
+  "POST /api/calendar/verification": (body, brand) => publisher.resolveUncertain(brand, body.id, { publie: body.publie, post_id: body.post_id }),
+  "POST /api/calendar/republication": (body, brand) => publisher.prepareRepublication(brand, body.id),
 
   // Publicité
   "POST /api/ads/generate": (body, brand) => {
@@ -383,6 +387,12 @@ const server = http.createServer(async (req, res) => {
 // avertissement persistant (journal, Profil → Connexions).
 await secretDir.ensureSecretsDir();
 
+// V-04 : publications interrompues par un arrêt (« publication en cours » au
+// démarrage) → « à vérifier », jamais republiées automatiquement.
+for (const r of publisher.recupererPublicationsInterrompues()) {
+  console.warn(`  ⚠ ${r.nom} — publication interrompue sur ${r.plateforme} (« ${r.sujet} ») : vérifiez si elle est en ligne avant toute nouvelle tentative (Calendrier).`);
+}
+
 server.listen(PORT, HOST, () => {
   allowedHosts = security.allowedHosts(server.address().port);
   const c = sources.connections(brands.defaultId());
@@ -408,8 +418,15 @@ server.listen(PORT, HOST, () => {
 });
 
 // Publication programmée : vérifie chaque minute les contenus approuvés.
+// Un passage ne démarre pas tant que le précédent n'est pas terminé (V-04 ; le
+// verrou de publishNow protège de toute façon chaque contenu).
+let passageEnCours = false;
 if (!process.env.JURGENITA_NO_SCHEDULER) {
-  setInterval(() => publisher.tick(notify).catch((err) => console.error("[publication]", err.message)), 60_000);
+  setInterval(() => {
+    if (passageEnCours) return;
+    passageEnCours = true;
+    publisher.tick(notify).catch((err) => console.error("[publication]", err.message)).finally(() => { passageEnCours = false; });
+  }, 60_000);
 }
 
 if (telegram.configured()) {

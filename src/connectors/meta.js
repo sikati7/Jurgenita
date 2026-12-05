@@ -6,12 +6,33 @@ const VERSION = () => process.env.META_GRAPH_VERSION || "v23.0";
 export const configured = (cfg) => Boolean(cfg.token && (cfg.igUserId || cfg.pageId));
 export const adsConfigured = (cfg) => Boolean(cfg.token && cfg.adAccountId);
 
+// Erreurs classées pour la publication (V-04) : `incertain` = la demande a pu
+// être traitée par Meta sans que la réponse le confirme (aucune réponse, délai
+// dépassé, réponse illisible, erreur serveur 5xx). Un refus clair (4xx avec
+// message d'erreur) n'est pas incertain : rien n'a été publié.
+const incertaine = (message) => Object.assign(new Error(message), { incertain: true });
+
 async function graph(cfg, pathname, params = {}, method = "GET") {
   const url = `https://graph.facebook.com/${VERSION()}/${pathname}`;
   const search = new URLSearchParams({ ...params, access_token: cfg.token });
-  const res = method === "GET" ? await fetch(`${url}?${search}`) : await fetch(url, { method, body: search });
-  const data = await res.json();
-  if (!res.ok || data.error) throw new Error(`Meta : ${data.error?.message || res.status}`);
+  let res;
+  try {
+    res = method === "GET" ? await fetch(`${url}?${search}`) : await fetch(url, { method, body: search });
+  } catch (err) {
+    // Jamais le message brut : il pourrait reprendre l'adresse (jeton compris).
+    throw incertaine(`Meta : aucune réponse (${err?.name || "erreur réseau"})`);
+  }
+  let data;
+  try {
+    data = await res.json();
+  } catch {
+    if (res.ok || res.status >= 500) throw incertaine(`Meta : réponse illisible (${res.status})`);
+    throw new Error(`Meta : ${res.status}`);
+  }
+  if (!res.ok || data?.error) {
+    const message = `Meta : ${data?.error?.message || res.status}`;
+    throw res.status >= 500 ? incertaine(message) : new Error(message);
+  }
   return data;
 }
 

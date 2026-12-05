@@ -604,7 +604,7 @@ $("#btn-triage").addEventListener("click", async (e) => {
 
 // ---------------------------------------------------------------- Calendrier
 
-const STATUTS = ["idée", "brouillon", "en validation", "modifs demandées", "approuvé", "publié", "à publier manuellement", "échec"];
+const STATUTS = ["idée", "brouillon", "en validation", "modifs demandées", "approuvé", "publication en cours", "publié", "à vérifier", "à publier manuellement", "échec"];
 const statut = (x) => el("span", { class: "statut", "data-statut": x }, x);
 const isoDay = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 let calendarItems = [];
@@ -621,7 +621,7 @@ async function renderCalendar() {
       items.filter((x) => x.date === isoDay(d)).sort((a, b) => (a.heure || "").localeCompare(b.heure || "")).map((x) =>
         el("div", { class: "cal-item", "data-statut": x.statut, role: "button", tabindex: "0", onclick: () => editCalendarItem(x.id), onkeydown: (e) => e.key === "Enter" && editCalendarItem(x.id) },
           el("b", {}, `${x.heure || ""} ${x.plateforme} · ${x.format}`), x.sujet, el("small", {}, x.statut))))));
-  const todo = items.filter((x) => ["en validation", "modifs demandées", "à publier manuellement", "échec"].includes(x.statut));
+  const todo = items.filter((x) => ["en validation", "modifs demandées", "publication en cours", "à vérifier", "à publier manuellement", "échec"].includes(x.statut));
   $("#cal-todo").replaceChildren(...(todo.length ? todo.map((x) =>
     el("li", { class: "clickable", style: "cursor:pointer", onclick: () => editCalendarItem(x.id) },
       el("div", { class: "row" }, el("span", { class: "from" }, `${x.plateforme} · ${x.sujet}`), statut(x.statut)),
@@ -662,6 +662,9 @@ function editCalendarItem(id) {
     button.disabled = false;
   } }, label);
   const save = (extra = {}) => api("/api/calendar/update", { id, ...values(), ...extra });
+  // V-04 : statuts posés uniquement par la publication (procédures dédiées ci-dessous).
+  const enCours = x.statut === "publication en cours";
+  const statutPublication = ["publication en cours", "publié", "à vérifier"].includes(x.statut);
   box.classList.remove("hidden");
   fill(box,
     el("div", { class: "row" }, el("h3", { class: "sub", style: "margin:0" }, "Contenu"), statut(x.statut)),
@@ -673,9 +676,9 @@ function editCalendarItem(id) {
       el("label", {}, "Légende", f.legende),
       el("label", {}, "Image (URL publique)", f.image_url)),
     el("div", { class: "meta" },
-      act("Enregistrer", "", async () => { await save(); toast("Contenu enregistré"); }),
+      !enCours ? act("Enregistrer", "", async () => { await save(); toast("Contenu enregistré"); }) : el("p", { class: "muted" }, "Publication en cours : patientez quelques instants."),
       ["idée", "brouillon", "modifs demandées"].includes(x.statut) ? act("Envoyer en validation au client", "gold", async () => { await save({ statut: "en validation" }); toast("En attente du client"); }) : null,
-      x.statut !== "approuvé" && x.statut !== "publié" ? act("Approuver moi-même", "", async () => { await save({ statut: "approuvé" }); toast("Approuvé : il partira à l'heure prévue"); }) : null,
+      x.statut !== "approuvé" && !statutPublication ? act("Approuver moi-même", "", async () => { await save({ statut: "approuvé" }); toast("Approuvé : il partira à l'heure prévue"); }) : null,
       x.statut === "approuvé" ? act("Publier maintenant", "primary", async () => {
         if (!confirm(`Publier maintenant sur ${x.plateforme} ?`)) return;
         await save();
@@ -683,11 +686,25 @@ function editCalendarItem(id) {
         toast("Publié !");
       }) : null,
       ["approuvé", "à publier manuellement", "échec"].includes(x.statut) ? act("Remettre en brouillon", "", async () => { await save({ statut: "brouillon", erreur: "" }); }) : null,
-      act("Supprimer", "danger flat", async () => {
+      x.statut === "à vérifier" ? act("Vérifié : il est en ligne", "primary", async () => {
+        const postId = prompt(`Le contenu est-il bien en ligne sur ${x.plateforme} ? Identifiant de la publication (facultatif) :`, "");
+        if (postId === null) return;
+        await api("/api/calendar/verification", { id, publie: true, post_id: postId });
+        toast("Marqué comme publié");
+      }) : null,
+      x.statut === "à vérifier" ? act("Vérifié : il n'est pas en ligne", "", async () => {
+        if (!confirm(`Confirmez-vous que ce contenu n'est PAS en ligne sur ${x.plateforme} ?`)) return;
+        await api("/api/calendar/verification", { id, publie: false });
+      }) : null,
+      x.statut === "publié" ? act("Préparer une nouvelle publication", "", async () => {
+        if (!confirm(`Ce contenu est déjà publié sur ${x.plateforme}. Le remettre en brouillon pour une nouvelle publication (il repassera par la validation) ?`)) return;
+        await api("/api/calendar/republication", { id });
+      }) : null,
+      !enCours ? act("Supprimer", "danger flat", async () => {
         if (!confirm("Supprimer ce contenu ?")) return;
         await api("/api/calendar/delete", { id });
         box.classList.add("hidden");
-      }),
+      }) : null,
       el("button", { class: "btn small", type: "button", onclick: () => box.classList.add("hidden") }, "Fermer")),
   );
   box.scrollIntoView({ behavior: "smooth", block: "nearest" });
