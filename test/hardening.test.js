@@ -128,13 +128,36 @@ test("les requêtes normales et les corps vides fonctionnent toujours", async ()
 
 // ---------- Erreurs ----------
 
-test("une erreur inattendue donne un message générique avec une référence, et le détail masqué dans le journal", async () => {
+test("un fichier de données corrompu donne 409 avec un diagnostic, sans secret ni chemin interne (V-11)", async () => {
   // Fichier de données corrompu, contenant un secret : l'erreur de lecture le citerait.
   const file = path.join(runtimeDir, "brands", "resto-afrik", "notes.json");
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, `{ ${FAKE_META} corrompu`);
   const res = await raw("GET", "/api/data/notes");
   fs.rmSync(file);
+
+  assert.equal(res.status, 409);
+  assert.match(res.body.erreur, /Fichier de données corrompu : brands\/resto-afrik\/notes\.json \(JSON invalide/);
+  assert.ok(!res.text.includes(FAKE_META), "le secret n'est pas renvoyé au navigateur");
+  assert.ok(!res.text.includes(runtimeDir), "le chemin interne n'est pas renvoyé au navigateur");
+
+  await new Promise((r) => setTimeout(r, 100));
+  assert.ok(!logs.includes(FAKE_META), "le secret est masqué dans le journal");
+});
+
+test("une erreur inattendue donne un message générique avec une référence, et le détail masqué dans le journal", async () => {
+  // Calendrier lisible mais d'un type inattendu (objet au lieu d'une liste),
+  // contenant un secret : l'ajout échoue sur une erreur imprévue (TypeError).
+  const file = path.join(runtimeDir, "brands", "resto-afrik", "calendar.json");
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const avant = fs.existsSync(file) ? fs.readFileSync(file) : null;
+  fs.writeFileSync(file, JSON.stringify({ inattendu: FAKE_META }));
+  let res;
+  try {
+    res = await raw("POST", "/api/calendar", { headers: JSON_HEADERS, body: JSON.stringify({ sujet: "Erreur imprévue" }) });
+  } finally {
+    if (avant) fs.writeFileSync(file, avant); else fs.rmSync(file);
+  }
 
   assert.equal(res.status, 500);
   const ref = res.body.erreur.match(/Erreur interne \(réf\. ([0-9a-f]{8})\)/)?.[1];
@@ -144,7 +167,7 @@ test("une erreur inattendue donne un message générique avec une référence, e
 
   await new Promise((r) => setTimeout(r, 100));
   assert.match(logs, new RegExp(`réf\\. ${ref}`), "la même référence est dans le journal");
-  assert.match(logs, /SyntaxError/, "le détail de l'erreur est dans le journal");
+  assert.match(logs, /TypeError/, "le détail de l'erreur est dans le journal");
   assert.ok(!logs.includes(FAKE_META), "le secret est masqué dans le journal");
 });
 

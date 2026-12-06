@@ -137,6 +137,9 @@ function inventaire(dossier, { exigerSur = true } = {}) {
       if (st.isSymbolicLink()) { if (exigerSur) throw erreur(409, `Lien symbolique dans le dossier des données (${posix(r)}) : opération refusée, rien n'a été modifié.`); continue; }
       if (st.isDirectory()) { pile.push(r); continue; }
       if (!st.isFile()) { if (exigerSur) throw erreur(409, `Élément inattendu dans le dossier des données (${posix(r)}) : opération refusée.`); continue; }
+      // Temporaire orphelin d'une écriture interrompue (V-11) : ne fait jamais
+      // foi, ni sauvegardé ni restauré ; laissé en place, jamais supprimé.
+      if (store.estTemporaire(e.name)) continue;
       if (exigerSur && NOMS_SENSIBLES.test(e.name)) throw erreur(409, `Fichier sensible inattendu dans le dossier des données (${posix(r)}) : il n'est jamais sauvegardé. Déplacez-le, puis recommencez.`);
       const contenu = fs.readFileSync(abs);
       fichiers.push({ chemin: posix(r), taille: contenu.length, sha256: sha256(contenu) });
@@ -146,6 +149,28 @@ function inventaire(dossier, { exigerSur = true } = {}) {
 }
 const taille = (fichiers) => fichiers.reduce((n, f) => n + f.taille, 0);
 const lireJson = (abs, defaut) => { try { return JSON.parse(fs.readFileSync(abs, "utf8")); } catch { return defaut; } };
+// Lecture stricte des données (V-11) : `siAbsent` si le fichier n'existe pas ;
+// s'il existe mais est corrompu ou illisible, 409 « rien n'a été modifié » :
+// jamais de valeur vide à sa place (elle ferait disparaître des contenus).
+// `lireJson` reste réservé aux manifestes et journaux, validés à part.
+function libelleDonnee(abs) {
+  for (const [base, prefixe] of [[runtime(), ""], [dossierSauvegardes(), "sauvegardes/"], [DATA_DIR, "données d'origine/"]]) {
+    const r = path.relative(base, abs);
+    if (r && !r.startsWith("..") && !path.isAbsolute(r)) return prefixe + posix(r);
+  }
+  return path.basename(abs);
+}
+const lireDonnee = (abs, siAbsent) => {
+  try { return store.lireJsonStrict(abs, siAbsent, libelleDonnee(abs)); } catch (err) {
+    throw Object.assign(erreur(409, `${err.message.replace(/ Rien n'a été modifié.*$/, "")} Opération refusée : rien n'a été modifié.`), { donneesCorrompues: true });
+  }
+};
+// Liste attendue (calendrier, liste des marques) : un autre type est une corruption.
+function lireListe(abs, siAbsent) {
+  const v = lireDonnee(abs, siAbsent);
+  if (v !== siAbsent && !Array.isArray(v)) throw Object.assign(erreur(409, `Fichier de données corrompu : ${libelleDonnee(abs)} (liste attendue). Opération refusée : rien n'a été modifié.`), { donneesCorrompues: true });
+  return v;
+}
 
 // ---------------------------------------------------------------------------
 // Protection du dossier des sauvegardes (réutilise la 2b.4).
@@ -230,8 +255,7 @@ function calendriersActuels() {
   for (const id of ids) {
     const f = path.join(dir, id, "calendar.json");
     const graine = path.join(DATA_DIR, "brands", id, "calendar.json");
-    const l = lireJson(fs.existsSync(f) ? f : graine, []);
-    resultat.set(id, Array.isArray(l) ? l : []);
+    resultat.set(id, lireListe(fs.existsSync(f) ? f : graine, []));
   }
   return resultat;
 }
@@ -262,8 +286,7 @@ const tracePublication = (x, reg, marque) => STATUTS_TRACE.includes(x.statut) ||
 const protege = (x, reg, marque) => (x.statut === "approuvé" && x.demo !== true) || tracePublication(x, reg, marque);
 const indexer = (liste) => new Map(liste.map((x) => [x.id, x]));
 function demoOrigine(marque) {
-  const l = lireJson(path.join(DATA_DIR, "brands", marque, "calendar.json"), []);
-  return Array.isArray(l) ? l.filter((x) => x && x.demo === true) : [];
+  return lireListe(path.join(DATA_DIR, "brands", marque, "calendar.json"), []).filter((x) => x && x.demo === true);
 }
 function sansDoublon(liste, ou) {
   const ids = liste.map((x) => x?.id);
@@ -285,7 +308,7 @@ function planDemo() {
     if (!m) continue;
     const origine = demoOrigine(m[1]);
     if (!origine.length) continue;
-    const actuel = lireJson(path.join(runtime(), rel), null);
+    const actuel = lireListe(path.join(runtime(), rel), null);
     if (!Array.isArray(actuel)) throw erreur(409, `Calendrier illisible (${rel}) : opération refusée.`);
     sansDoublon(actuel, rel);
     const parId = indexer(origine);
@@ -311,7 +334,7 @@ function planTout() {
   for (const [rel] of [...plan]) {
     let m = rel.match(/^brands\/([a-z0-9-]{1,40})\/calendar\.json$/);
     if (m) {
-      const actuel = lireJson(path.join(runtime(), rel), null);
+      const actuel = lireListe(path.join(runtime(), rel), null);
       if (!Array.isArray(actuel)) throw erreur(409, `Calendrier illisible (${rel}) : opération refusée.`);
       sansDoublon(actuel, rel);
       const garde = actuel.filter((x) => protege(x, reg, m[1]));
@@ -414,9 +437,9 @@ function planRestauration(id) {
   const marques = new Set([...brandsSauvegarde, ...actuels.map((f) => f.chemin.match(/^brands\/([a-z0-9-]{1,40})\//)?.[1]).filter(Boolean)]);
   for (const m of marques) {
     const rel = `brands/${m}/calendar.json`;
-    const s = plan.has(rel) && brandsSauvegarde.has(m) ? lireJson(path.join(donnees, rel), []) : null;
+    const s = plan.has(rel) && brandsSauvegarde.has(m) ? lireListe(path.join(donnees, rel), []) : null;
     const relActuel = path.join(runtime(), rel);
-    const a = fs.existsSync(relActuel) ? lireJson(relActuel, []) : lireJson(path.join(DATA_DIR, "brands", m, "calendar.json"), []);
+    const a = fs.existsSync(relActuel) ? lireListe(relActuel, []) : lireListe(path.join(DATA_DIR, "brands", m, "calendar.json"), []);
     if (s === null) continue; // marque seulement actuelle : déjà conservée
     sansDoublon(s, `la sauvegarde (${rel})`);
     sansDoublon(a, rel);
@@ -424,8 +447,8 @@ function planRestauration(id) {
   }
   // Liste des marques : celles de la sauvegarde, plus les marques actuelles (jamais retirées).
   const actuelleExiste = fs.existsSync(path.join(runtime(), "brands.json"));
-  const listeSv = plan.has("brands.json") ? lireJson(path.join(donnees, "brands.json"), []) : lireJson(path.join(DATA_DIR, "brands.json"), []);
-  const listeAct = actuelleExiste ? lireJson(path.join(runtime(), "brands.json"), []) : lireJson(path.join(DATA_DIR, "brands.json"), []);
+  const listeSv = plan.has("brands.json") ? lireListe(path.join(donnees, "brands.json"), []) : lireListe(path.join(DATA_DIR, "brands.json"), []);
+  const listeAct = actuelleExiste ? lireListe(path.join(runtime(), "brands.json"), []) : lireListe(path.join(DATA_DIR, "brands.json"), []);
   const union = [...listeSv];
   for (const b of listeSv) if (!listeAct.some((x) => x.id === b.id)) details.marques_ramenees.push(b.nom ? `${b.nom} (${b.id})` : b.id);
   for (const b of listeAct) if (!union.some((x) => x.id === b.id)) { union.push(b); details.marques_actuelles_conservees++; }
@@ -743,6 +766,9 @@ function contenusPourAmorcage() {
     let marques = [];
     try { marques = fs.readdirSync(base).filter((x) => NOM_BRAND.test(x)); } catch { continue; }
     for (const marque of marques) {
+      // Calendrier corrompu dans une sauvegarde : ignoré ici, car cette
+      // sauvegarde ne peut de toute façon pas être restaurée (lecture stricte
+      // de planRestauration, V-11).
       const l = lireJson(path.join(base, marque, "calendar.json"), []);
       if (Array.isArray(l)) for (const item of l) contenus.push({ marque, item, source: "migration-sauvegarde" });
     }
@@ -758,8 +784,24 @@ export async function demarrer() {
   messages.push(...reprise.reprises);
   const problemes = [...reprise.erreurs, ...detecterIncoherences()];
   if (problemes.length) return { ok: false, messages, problemes };
+  let epoque;
+  try { epoque = registre.lire(runtime()).epoque; } catch (err) {
+    if (err.status !== 409) throw err;
+    return { ok: false, messages, problemes: [`registre des publications : ${err.message}`] };
+  }
+  if (epoque) return { ok: true, messages, problemes };
+  let contenus;
+  try { contenus = contenusPourAmorcage(); } catch (err) {
+    // Calendrier actuel corrompu (V-11) : amorçage reporté au prochain
+    // démarrage, sans rien inscrire (un amorçage incomplet fixerait l'époque
+    // sans l'historique de ce calendrier). Les maintenances restent refusées
+    // tant que le registre n'est pas initialisé.
+    if (!err.donneesCorrompues) throw err;
+    messages.push(`initialisation du registre des publications reportée : ${err.message}`);
+    return { ok: true, messages, problemes };
+  }
   try {
-    const a = registre.amorcer(runtime(), contenusPourAmorcage());
+    const a = registre.amorcer(runtime(), contenus);
     if (a.fait) messages.push(`registre des publications initialisé (${a.inscrits} publication(s) historique(s) inscrite(s))`);
   } catch (err) {
     // Registre illisible : indisponible. Toute autre erreur (ex. liste des
