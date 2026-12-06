@@ -83,7 +83,7 @@ function raw(method, pathname, { headers = {}, body, chunks } = {}) {
     req.end();
   });
 }
-const JSON_HEADERS = { "content-type": "application/json" };
+const JSON_HEADERS = { "x-jurgenita": "1", "content-type": "application/json" }; // V-18 : client sans Sec-Fetch-Site
 
 // ---------- Corps des requêtes ----------
 
@@ -133,7 +133,7 @@ test("un fichier de données corrompu donne 409 avec un diagnostic, sans secret 
   const file = path.join(runtimeDir, "brands", "resto-afrik", "notes.json");
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, `{ ${FAKE_META} corrompu`);
-  const res = await raw("GET", "/api/data/notes");
+  const res = await raw("GET", "/api/data/notes", { headers: { "x-jurgenita": "1" } });
   fs.rmSync(file);
 
   assert.equal(res.status, 409);

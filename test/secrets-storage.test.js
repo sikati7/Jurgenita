@@ -198,7 +198,7 @@ test("serveur : démarre avec un fichier d'accès abîmé, refuse de l'écraser 
       server.on("exit", (code) => reject(new Error(`arrêt du serveur (code ${code}) :\n${logs.slice(0, 500)}`)));
     });
     const call = (method, p, body, brand) => new Promise((resolve, reject) => {
-      const req = http.request({ host: "127.0.0.1", port, method, path: p, headers: { "content-type": "application/json", ...(brand ? { "x-marque": brand } : {}) } }, (res) => {
+      const req = http.request({ host: "127.0.0.1", port, method, path: p, headers: { "x-jurgenita": "1", "content-type": "application/json", ...(brand ? { "x-marque": brand } : {}) } }, (res) => {
         let d = ""; res.on("data", (c) => (d += c)); res.on("end", () => resolve({ status: res.statusCode, body: JSON.parse(d) }));
       });
       req.on("error", reject);

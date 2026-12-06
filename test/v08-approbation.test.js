@@ -68,7 +68,7 @@ after(() => {
 
 // Appels vers le serveur de test local uniquement (vrai fetch, 127.0.0.1).
 async function call(p, body, marque = "kora") {
-  const res = await realFetch(base + p, { method: body ? "POST" : "GET", headers: { "x-marque": marque, ...(body ? { "content-type": "application/json" } : {}) }, body: body ? JSON.stringify(body) : undefined });
+  const res = await realFetch(base + p, { method: body ? "POST" : "GET", headers: { "x-jurgenita": "1", "x-marque": marque, ...(body ? { "content-type": "application/json" } : {}) }, body: body ? JSON.stringify(body) : undefined });
   return { status: res.status, body: await res.json() };
 }
 const item = async (id, marque = "kora") => (await call("/api/data/calendar", undefined, marque)).body.find((x) => x.id === id);

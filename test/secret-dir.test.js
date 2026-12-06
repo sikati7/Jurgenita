@@ -740,7 +740,7 @@ async function demarrer({ secrets, rt, env = {} }) {
 function appel(port, methode, chemin, corps, marque = "kora") {
   return new Promise((resolve, reject) => {
     const t0 = Date.now();
-    const req = http.request({ host: "127.0.0.1", port, method: methode, path: chemin, headers: { "content-type": "application/json", "x-marque": marque } }, (res) => {
+    const req = http.request({ host: "127.0.0.1", port, method: methode, path: chemin, headers: { "x-jurgenita": "1", "content-type": "application/json", "x-marque": marque } }, (res) => {
       let d = ""; res.on("data", (c) => (d += c)); res.on("end", () => { let json = null; try { json = JSON.parse(d); } catch { /* */ } resolve({ status: res.statusCode, corps: json, texte: d, ms: Date.now() - t0 }); });
     });
     req.on("error", reject);

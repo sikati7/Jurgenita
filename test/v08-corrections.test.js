@@ -153,7 +153,7 @@ function demarrer(runtime, nom) {
   return { server, url };
 }
 const appel = (url) => async (p, body, marque = "kora") => {
-  const res = await realFetch(url + p, { method: body ? "POST" : "GET", headers: { "x-marque": marque, ...(body ? { "content-type": "application/json" } : {}) }, body: body ? JSON.stringify(body) : undefined });
+  const res = await realFetch(url + p, { method: body ? "POST" : "GET", headers: { "x-jurgenita": "1", "x-marque": marque, ...(body ? { "content-type": "application/json" } : {}) }, body: body ? JSON.stringify(body) : undefined });
   return { status: res.status, body: await res.json() };
 };
 const demain = () => { const d = new Date(Date.now() + 86400000); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };

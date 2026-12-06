@@ -103,7 +103,14 @@ Chaque matin, à l'**heure de réveil** du Profil, Jurgenita vous envoie le brie
 3. Ajoutez-le dans `.env` : `TELEGRAM_CHAT_ID=123456789`, puis relancez.
 4. Testez avec **Profil → Connexions → Envoyer le briefing maintenant**.
 
-Jurgenita ne répond qu'à **votre** chat : les inconnus qui trouveraient le bot sont ignorés.
+### Qui peut donner des ordres à Jurgenita sur Telegram
+
+Jurgenita n'obéit qu'aux personnes autorisées, et **uniquement dans un chat privé** avec le bot. Tout autre message (inconnu, autre chat, groupe, canal) est ignoré **sans réponse** ; le refus est simplement noté dans le journal (au plus une ligne par minute, sans nom ni contenu du message).
+
+- **`TELEGRAM_USER_ID`** (facultatif) : la liste des identifiants Telegram autorisés, **numériques**, séparés par des virgules. Exemple fictif : `TELEGRAM_USER_ID=123456789,987654321`. Votre identifiant est le même que celui donné par le bot à l'étape 2 (chat privé).
+- **Variable absente** : si `TELEGRAM_CHAT_ID` est un chat privé (nombre positif), seule la personne de ce chat est autorisée. C'est le cas le plus courant : rien à ajouter.
+- **Configuration refusée** : si `TELEGRAM_USER_ID` contient autre chose que des identifiants numériques, ou si `TELEGRAM_CHAT_ID` désigne un **groupe** (nombre négatif), **aucune commande n'est acceptée** (avertissement au démarrage). Même avec `TELEGRAM_USER_ID`, une commande envoyée **dans un groupe** est toujours refusée : écrivez au bot en privé.
+- **Notifications** : les messages envoyés par Jurgenita (briefing, publications, validations du client) continuent de partir vers `TELEGRAM_CHAT_ID`, **même si c'est un groupe**. Seules les commandes reçues sont filtrées.
 
 **Important** : l'ordinateur doit être allumé et Jurgenita lancée pour que le briefing parte. Pour le recevoir même ordinateur éteint, il faudra l'héberger sur un petit serveur en ligne : c'est l'étape suivante.
 

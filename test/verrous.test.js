@@ -301,7 +301,7 @@ async function startServer() {
 function call(port, method, p, body, brand = "kora") {
   return new Promise((resolve, reject) => {
     const t0 = Date.now();
-    const req = http.request({ host: "127.0.0.1", port, method, path: p, headers: { "content-type": "application/json", ...(brand ? { "x-marque": brand } : {}) } }, (res) => {
+    const req = http.request({ host: "127.0.0.1", port, method, path: p, headers: { "x-jurgenita": "1", "content-type": "application/json", ...(brand ? { "x-marque": brand } : {}) } }, (res) => {
       let d = ""; res.on("data", (c) => (d += c)); res.on("end", () => { let json = null; try { json = JSON.parse(d); } catch { /* */ } resolve({ status: res.statusCode, headers: res.headers, body: json, text: d, ms: Date.now() - t0 }); });
     });
     req.on("error", reject);

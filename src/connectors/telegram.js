@@ -8,6 +8,58 @@ const TOKEN = () => process.env.TELEGRAM_BOT_TOKEN;
 const CHAT = () => process.env.TELEGRAM_CHAT_ID;
 
 export const configured = () => Boolean(TOKEN());
+
+// ---------------------------------------------------------------------------
+// V-21 : qui peut donner des ordres à Jurgenita sur Telegram.
+// Une commande n'est acceptée que si :
+// - le chat est PRIVÉ (jamais un groupe ou un canal) ;
+// - c'est le chat configuré (TELEGRAM_CHAT_ID) ;
+// - l'expéditeur (msg.from.id) figure dans TELEGRAM_USER_ID (identifiants
+//   numériques séparés par des virgules). Si TELEGRAM_USER_ID est absent et
+//   que TELEGRAM_CHAT_ID est positif (chat privé), seul l'utilisateur de ce
+//   chat est autorisé (dans un chat privé, son identifiant est celui du chat).
+// Groupe sans TELEGRAM_USER_ID, ou configuration invalide : AUCUNE commande
+// n'est acceptée. Les notifications (envoi seul) ne sont pas concernées.
+// ---------------------------------------------------------------------------
+const ID_UTILISATEUR = /^[1-9]\d{0,19}$/;
+const ID_CHAT = /^-?[1-9]\d{0,19}$/;
+
+export function autorisation(env = process.env) {
+  const chat = String(env.TELEGRAM_CHAT_ID ?? "").trim();
+  if (!ID_CHAT.test(chat)) return { ok: false, motif: "TELEGRAM_CHAT_ID invalide" };
+  const brut = String(env.TELEGRAM_USER_ID ?? "").trim();
+  if (brut === "") {
+    if (chat.startsWith("-")) return { ok: false, motif: "TELEGRAM_CHAT_ID désigne un groupe et TELEGRAM_USER_ID est absent" };
+    return { ok: true, chat, utilisateurs: new Set([chat]) };
+  }
+  const ids = brut.split(",").map((x) => x.trim());
+  if (ids.some((x) => !ID_UTILISATEUR.test(x))) return { ok: false, motif: "TELEGRAM_USER_ID invalide (identifiants numériques séparés par des virgules attendus)" };
+  return { ok: true, chat, utilisateurs: new Set(ids) };
+}
+
+// Motif de refus d'un message reçu, ou null s'il est autorisé.
+export function refusMessage(msg, auth = autorisation()) {
+  if (!auth.ok) return "configuration";
+  if (msg?.chat?.type !== "private") return "groupe";
+  if (String(msg.chat.id) !== auth.chat) return "chat";
+  if (!auth.utilisateurs.has(String(msg.from?.id ?? ""))) return "expediteur";
+  return null;
+}
+
+// Journal des refus, au plus une ligne par motif et par minute, sans
+// identifiant, nom ni texte du message.
+const MOTIFS = {
+  configuration: "configuration Telegram invalide, aucune commande n'est acceptée",
+  groupe: "message venant d'un groupe ou d'un canal",
+  chat: "message venant d'un autre chat",
+  expediteur: "expéditeur non autorisé",
+};
+const dernierJournal = new Map();
+function journaliserRefus(motif, maintenant = Date.now()) {
+  if (maintenant - (dernierJournal.get(motif) ?? -Infinity) < 60_000) return;
+  dernierJournal.set(motif, maintenant);
+  console.warn(`[telegram] message ignoré : ${MOTIFS[motif]}${motif === "configuration" ? ` (${autorisation().motif})` : ""}.`);
+}
 export const ready = () => Boolean(TOKEN() && CHAT());
 
 // Attente maximale d'une réponse de Telegram pour la lecture des messages reçus
@@ -73,10 +125,17 @@ export async function listen(onMessage, { signal } = {}) {
         if (!msg?.text) continue;
         const chatId = String(msg.chat.id);
         if (!CHAT()) {
-          await send(`Bonjour ! Votre identifiant de chat est ${chatId}.\nAjoutez TELEGRAM_CHAT_ID=${chatId} dans le fichier .env puis relancez Jurgenita.`, chatId);
+          // Mode installation : seul un chat privé reçoit son identifiant (le
+          // sien, rien d'autre) ; aucune commande n'est traitée.
+          if (msg.chat?.type === "private") await send(`Bonjour ! Votre identifiant de chat est ${chatId}.\nAjoutez TELEGRAM_CHAT_ID=${chatId} dans le fichier .env puis relancez Jurgenita.`, chatId);
           continue;
         }
-        if (chatId !== String(CHAT())) continue; // on ignore les inconnus
+        // V-21 : expéditeur non autorisé → ignoré, sans réponse.
+        const refus = refusMessage(msg);
+        if (refus) {
+          journaliserRefus(refus);
+          continue;
+        }
         try {
           await call("sendChatAction", { chat_id: chatId, action: "typing" });
           await send(await onMessage(msg.text.trim()));

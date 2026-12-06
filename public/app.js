@@ -56,7 +56,8 @@ function storage(key, value) {
 async function api(path, body, method = body === undefined ? "GET" : "POST") {
   const res = await fetch(path, {
     method,
-    headers: { ...(state.brand ? { "x-marque": state.brand } : {}), ...(body === undefined ? {} : { "content-type": "application/json" }) },
+    // V-18 : « X-Jurgenita: 1 » pour les navigateurs qui n'envoient pas Sec-Fetch-Site (ce n'est pas une authentification).
+    headers: { "x-jurgenita": "1", ...(state.brand ? { "x-marque": state.brand } : {}), ...(body === undefined ? {} : { "content-type": "application/json" }) },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const data = await res.json().catch(() => ({}));
@@ -975,10 +976,15 @@ function renderConnections() {
     ligneProtection(c.protection_secrets),
     line("Gmail + Google Agenda", c.gmail.connecte,
       c.gmail.connecte ? "Jurgenita lit vos mails des 3 derniers jours et votre agenda, et crée les brouillons dans Gmail."
+        : c.gmail.jeton_refuse ? "Google a refusé le jeton enregistré (accès retiré, mot de passe changé ou jeton expiré). En attendant, Jurgenita affiche les mails et l'agenda de démonstration. Reconnectez votre compte Google pour rétablir l'accès."
         : c.gmail.reconnexion ? "Le jeton Google enregistré est illisible (fichier abîmé ou incomplet). En attendant, Jurgenita affiche les mails et l'agenda de démonstration. Reconnectez votre compte Google pour rétablir l'accès."
         : c.gmail.configure ? "Identifiants Google présents : il reste à autoriser l'accès." : "Ajoutez GOOGLE_CLIENT_ID et GOOGLE_CLIENT_SECRET dans .env (voir CONNEXIONS.md).",
       c.gmail.connecte
-        ? el("button", { class: "btn small danger", style: "margin:0", onclick: async () => { await api("/api/google/disconnect", {}); c.gmail.connecte = false; renderConnections(); toast("Google déconnecté"); } }, "Déconnecter")
+        ? el("button", { class: "btn small danger", style: "margin:0", onclick: async () => {
+          const r = await api("/api/google/disconnect", {});
+          c.gmail.connecte = false; renderConnections();
+          toast(r.revocation === "echec" ? "Google déconnecté ici, mais Google n'a pas confirmé le retrait de l'accès : retirez-le depuis votre compte Google (Sécurité → Applications tierces)." : "Google déconnecté");
+        } }, "Déconnecter")
         : c.gmail.configure ? el("a", { class: "btn small primary", href: "/auth/google" }, c.gmail.reconnexion ? "Reconnecter mon compte Google" : "Connecter mon compte Google") : null,
       c.gmail.reconnexion ? "À reconnecter" : null),
     line("Avis Google", c.marque.google_business && c.gmail.avis_autorises,

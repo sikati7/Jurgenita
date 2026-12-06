@@ -244,7 +244,7 @@ test("V-15 : Telegram qui ne répond pas → envoi abandonné, sans jeton du bot
 // Écoute Telegram : un seul lot de messages puis arrêt.
 async function ecouterUnMessage(texte, onMessage) {
   const arret = new AbortController();
-  faux.updates.push([{ update_id: 1, message: { text: texte, chat: { id: Number(CHAT_ID), type: "private" } } }]);
+  faux.updates.push([{ update_id: 1, message: { text: texte, chat: { id: Number(CHAT_ID), type: "private" }, from: { id: Number(CHAT_ID) } } }]);
   faux.updates.push(() => { arret.abort(); return []; });
   await telegram.listen(onMessage, { signal: arret.signal });
   return faux.telegramTextes;
@@ -299,14 +299,14 @@ test("V-11 : jeton Google écrit de façon atomique (échec au remplacement → 
   const renommer = fs.renameSync;
   fs.renameSync = () => { throw Object.assign(new Error("panne simulée"), { code: "EIO" }); };
   try {
-    await assert.rejects(google.handleCallback("code-fictif", "http://127.0.0.1:3000/cb"), /panne simulée/);
+    await assert.rejects(google.handleCallback("code-fictif", "http://127.0.0.1:3000/cb", google.nouveauPkce().verifier), /panne simulée/);
   } finally {
     fs.renameSync = renommer;
   }
   assert.equal(fs.readFileSync(TOKEN_FILE, "utf8"), ancien, "ancien jeton intact");
   assert.deepEqual(temporaires(), [], "aucun fichier temporaire laissé");
 
-  await google.handleCallback("code-fictif", "http://127.0.0.1:3000/cb");
+  await google.handleCallback("code-fictif", "http://127.0.0.1:3000/cb", google.nouveauPkce().verifier);
   const enregistre = JSON.parse(fs.readFileSync(TOKEN_FILE, "utf8"));
   assert.equal(enregistre.refresh_token, "faux-rafraichissement-lot1");
   assert.deepEqual(temporaires(), []);
@@ -316,7 +316,7 @@ test("V-11 : jeton Google écrit de façon atomique (échec au remplacement → 
 test("V-15 : Google OAuth qui ne répond pas → échec au délai, jeton enregistré inchangé", async () => {
   const avant = fs.readFileSync(TOKEN_FILE, "utf8");
   faux.oauth = "bloque";
-  const { ms, e } = await chrono(() => google.handleCallback("code-fictif", "http://127.0.0.1:3000/cb"));
+  const { ms, e } = await chrono(() => google.handleCallback("code-fictif", "http://127.0.0.1:3000/cb", google.nouveauPkce().verifier));
   assert.ok(e && /Google OAuth : délai dépassé/.test(e.message), e?.message);
   assert.ok(ms < 2000);
   assert.equal(fs.readFileSync(TOKEN_FILE, "utf8"), avant);
@@ -375,7 +375,7 @@ test("V-15 : Telegram bloqué → la validation client répond immédiatement ; 
       proc.on("exit", (code) => reject(new Error(`arrêt (code ${code}) : ${sortie}`)));
     });
     const appel = async (chemin, corps, marque) => {
-      const res = await realFetch(base + chemin, { method: corps === undefined ? "GET" : "POST", headers: { ...(marque ? { "x-marque": marque } : {}), ...(corps === undefined ? {} : { "content-type": "application/json" }) }, body: corps === undefined ? undefined : JSON.stringify(corps) });
+      const res = await realFetch(base + chemin, { method: corps === undefined ? "GET" : "POST", headers: { "x-jurgenita": "1", ...(marque ? { "x-marque": marque } : {}), ...(corps === undefined ? {} : { "content-type": "application/json" }) }, body: corps === undefined ? undefined : JSON.stringify(corps) });
       return { status: res.status, body: await res.json() };
     };
     const lien = (await appel("/api/brand/validation-link", {}, "kora")).body.chemin;

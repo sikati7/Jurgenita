@@ -67,7 +67,7 @@ after(async () => {
 });
 
 async function appel(chemin, corps, method = "POST") {
-  const res = await fetch(`${url}${chemin}`, { method, headers: { "content-type": "application/json" }, body: corps === undefined ? undefined : JSON.stringify(corps) });
+  const res = await fetch(`${url}${chemin}`, { method, headers: { "x-jurgenita": "1", "content-type": "application/json" }, body: corps === undefined ? undefined : JSON.stringify(corps) });
   const texte = await res.text();
   let json = null;
   try { json = JSON.parse(texte); } catch { /* texte brut */ }

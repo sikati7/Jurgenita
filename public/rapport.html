@@ -59,7 +59,12 @@
     const list = (items) => el("ul", {}, (items || []).map((i) => el("li", {}, i)));
 
     async function load() {
-      const res = await fetch(`/api/rapport?marque=${encodeURIComponent(marque)}`);
+      // V-18 : le rapport (génération par Claude) est demandé en POST, jamais en GET.
+      const res = await fetch(`/api/rapport?marque=${encodeURIComponent(marque)}`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-jurgenita": "1" },
+        body: "{}",
+      });
       const data = await res.json().catch(() => ({}));
       const root = document.getElementById("report");
       if (!res.ok) { root.replaceChildren(el("p", {}, data.erreur || "Rapport indisponible.")); return; }

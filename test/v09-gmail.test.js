@@ -163,7 +163,7 @@ function lancer({ connecte }) {
   return { proc, pret, brouillonsGmail, brouillonsLocaux };
 }
 const arreter = (proc) => new Promise((r) => { if (proc.exitCode !== null || proc.signalCode !== null) return r(); proc.on("exit", r); proc.kill(); });
-const poster = (url, corps) => realFetch(`${url}/api/drafts`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(corps) });
+const poster = (url, corps) => realFetch(`${url}/api/drafts`, { method: "POST", headers: { "x-jurgenita": "1", "content-type": "application/json" }, body: JSON.stringify(corps) });
 
 const INJECTIONS = [
   { destinataire: "ana@mail.example\r\nBcc: espion@mail.example" },

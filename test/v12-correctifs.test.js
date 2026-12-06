@@ -443,11 +443,11 @@ test("A11 : journal corrompu au démarrage → données indisponibles (503), jam
   const { proc, pret } = lancer(rt);
   try {
     const url = await pret;
-    const s = await (await realFetch(`${url}/api/status`)).json();
+    const s = await (await realFetch(`${url}/api/status`, { headers: { "x-jurgenita": "1" } })).json();
     assert.match(s.indisponible, /journal invalide/);
-    const d = await realFetch(`${url}/api/data/calendar`);
+    const d = await realFetch(`${url}/api/data/calendar`, { headers: { "x-jurgenita": "1" } });
     assert.equal(d.status, 503);
-    const w = await realFetch(`${url}/api/calendar`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+    const w = await realFetch(`${url}/api/calendar`, { method: "POST", headers: { "x-jurgenita": "1", "content-type": "application/json" }, body: "{}" });
     assert.equal(w.status, 503);
   } finally { await arreter(proc); }
 });
@@ -459,7 +459,7 @@ test("A11 : état préparé orphelin (sans journal) → données indisponibles",
   const { proc, pret } = lancer(rt);
   try {
     const url = await pret;
-    assert.match((await (await realFetch(`${url}/api/status`)).json()).indisponible, /orphelin/);
+    assert.match((await (await realFetch(`${url}/api/status`, { headers: { "x-jurgenita": "1" } })).json()).indisponible, /orphelin/);
   } finally { await arreter(proc); }
 });
 

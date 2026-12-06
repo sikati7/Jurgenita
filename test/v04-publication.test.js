@@ -265,7 +265,7 @@ test("V-04 (HTTP) : redémarrage avec une publication interrompue, route manuell
     });
     const call = async (p, body) => {
       // Vrai fetch, uniquement vers le serveur de test local (127.0.0.1).
-      const res = await realFetch(base + p, { method: body ? "POST" : "GET", headers: { "x-marque": BRAND, ...(body ? { "content-type": "application/json" } : {}) }, body: body ? JSON.stringify(body) : undefined });
+      const res = await realFetch(base + p, { method: body ? "POST" : "GET", headers: { "x-jurgenita": "1", "x-marque": BRAND, ...(body ? { "content-type": "application/json" } : {}) }, body: body ? JSON.stringify(body) : undefined });
       return { status: res.status, body: await res.json() };
     };
     const cal = (await call("/api/data/calendar")).body;

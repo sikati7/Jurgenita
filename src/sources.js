@@ -38,6 +38,8 @@ function readGoogleToken() {
   else if (typeof result.valeur.refresh_token !== "string" || !result.valeur.refresh_token.trim()) probleme = "jeton de renouvellement absent ou vide";
   if (!probleme) {
     reportedProblem = null;
+    // V-20 : jeton refusé par Google (invalid_grant) → reconnexion nécessaire, plus aucun appel.
+    if (result.valeur.refuse_par_google === true) return { etat: "refuse" };
     const scope = typeof result.valeur.scope === "string" ? result.valeur.scope : "";
     return { etat: "ok", scope };
   }
@@ -62,7 +64,8 @@ export function googleState() {
     configure,
     connecte,
     avis_autorises: connecte && token.scope.includes("business.manage"),
-    reconnexion: token.etat === "illisible",
+    reconnexion: token.etat === "illisible" || token.etat === "refuse",
+    jeton_refuse: token.etat === "refuse",
   };
 }
 

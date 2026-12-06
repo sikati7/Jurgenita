@@ -286,7 +286,8 @@ const routes = {
 
   // Veille et rapport
   "POST /api/veille": (body, brand) => brain.veille(brand),
-  "GET /api/rapport": (body, brand) => buildReport(brand),
+  // V-18 : génération payante (Claude) et appels aux réseaux → jamais en GET.
+  "POST /api/rapport": (body, brand) => buildReport(brand),
 
   // Divers
   "POST /api/drafts": async (body, brand) => {
@@ -301,7 +302,8 @@ const routes = {
     }
     return draft;
   },
-  "POST /api/google/disconnect": () => (google.disconnect(), { ok: true }),
+  // V-20 : révocation chez Google, puis suppression locale même si elle échoue.
+  "POST /api/google/disconnect": async () => ({ ok: true, ...(await google.disconnect()) }),
   "POST /api/telegram/briefing": async () => {
     if (!telegram.ready()) throw fail(400, "Telegram n'est pas configuré (TELEGRAM_BOT_TOKEN et TELEGRAM_CHAT_ID)");
     await sendTelegramBriefing();
@@ -359,18 +361,28 @@ async function handleAuth(req, res, url) {
       res.writeHead(400, { "content-type": "text/plain; charset=utf-8" }).end("Ajoutez GOOGLE_CLIENT_ID et GOOGLE_CLIENT_SECRET dans .env (voir CONNEXIONS.md).");
       return;
     }
-    const state = oauthStates.create();
-    res.writeHead(302, { location: google.authUrl(GOOGLE_REDIRECT, state) }).end();
+    // V-20 : PKCE ; le verifier reste ici, avec le state (jamais dans le navigateur).
+    const pkce = google.nouveauPkce();
+    const state = oauthStates.create({ verifier: pkce.verifier });
+    res.writeHead(302, { location: google.authUrl(GOOGLE_REDIRECT, state, pkce.challenge) }).end();
     return;
   }
   const state = url.searchParams.get("state");
   const code = url.searchParams.get("code");
+  // V-20 : messages fixes ; rien de ce qui arrive dans l'adresse (error,
+  // error_description…) ni du texte des erreurs de Google n'est affiché.
   let message = "Votre compte Google est connecté. Vous pouvez fermer cet onglet.";
-  if (!oauthStates.consume(state)) message = "Lien de connexion expiré. Recommencez depuis Jurgenita.";
-  else if (!code) message = `Connexion annulée (${url.searchParams.get("error") || "aucun code"}).`;
+  const donnees = oauthStates.take(state);
+  if (!donnees) message = "Lien de connexion expiré. Recommencez depuis Jurgenita.";
+  else if (!code) message = url.searchParams.get("error") === "access_denied" ? "Connexion annulée : l'accès n'a pas été autorisé." : "Connexion Google interrompue. Recommencez depuis Jurgenita.";
   else {
-    try { await google.handleCallback(code, GOOGLE_REDIRECT); }
-    catch (err) { message = `Échec : ${redaction.redact(err.message)}`; } // V-17
+    try { await google.handleCallback(code, GOOGLE_REDIRECT, donnees.verifier); }
+    catch (err) {
+      console.error(`[google] connexion échouée : ${safeForLog(err)}`); // journal masqué (V-17)
+      message = err.delaiDepasse ? "Google n'a pas répondu à temps. Réessayez dans un instant."
+        : err.oauthErreur === "invalid_grant" ? "Google a refusé le code de connexion (expiré ou déjà utilisé). Recommencez depuis Jurgenita."
+          : "Échec de la connexion Google. Le détail est dans le journal de Jurgenita.";
+    }
   }
   res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
   res.end(`<!doctype html><meta charset="utf-8"><title>Jurgenita</title><body style="background:#05080f;color:#e6f1ff;font:16px system-ui;display:grid;place-items:center;height:100vh;margin:0"><div style="text-align:center"><p>${message.replace(/[<>&]/g, "")}</p><p><a style="color:#4fd8ff" href="/">Retour à Jurgenita</a></p></div>`);
@@ -428,7 +440,12 @@ const server = http.createServer(async (req, res) => {
       throw fail(404, "Données inconnues");
     }
     const handler = routes[`${req.method} ${url.pathname}`];
-    if (!handler) return send(res, 404, { erreur: "Route inconnue" });
+    if (!handler) {
+      // Chemin connu, mauvaise méthode (ex. GET /api/rapport) → 405, sans rien exécuter.
+      const permises = Object.keys(routes).filter((k) => k.endsWith(` ${url.pathname}`)).map((k) => k.split(" ")[0]);
+      if (permises.length) return send(res, 405, { erreur: "Méthode non autorisée pour cette route" }, { allow: permises.join(", ") });
+      return send(res, 404, { erreur: "Route inconnue" });
+    }
     const body = req.method === "GET" ? {} : await readBody(req, BODY_LIMITS[url.pathname]);
     send(res, 200, await handler(body, brand));
   } catch (err) {
@@ -478,6 +495,10 @@ server.listen(PORT, HOST, () => {
   console.log(`    Marques : ${brands.list().map((b) => b.nom).join(", ")}`);
   console.log(`    Gmail : ${c.gmail.connecte ? "connecté" : c.gmail.reconnexion ? "à reconnecter (jeton Google illisible, voir Profil → Connexions)" : c.gmail.configure ? "à connecter depuis le Profil" : "non configuré"}`);
   console.log(`    Telegram : ${telegram.ready() ? "prêt" : telegram.configured() ? "envoyez un message au bot pour obtenir TELEGRAM_CHAT_ID" : "non configuré"}\n`);
+  // V-21 : configuration qui ne permet d'identifier aucun utilisateur → commandes refusées (notifications maintenues).
+  if (telegram.ready() && !telegram.autorisation().ok) {
+    console.warn(`  ⚠ Telegram : ${telegram.autorisation().motif}. Aucune commande Telegram ne sera acceptée ; les notifications continuent. Indiquez votre identifiant dans TELEGRAM_USER_ID.\n`);
+  }
   const health = brands.secretsHealth();
   if (health.illisibles.length) {
     console.warn(`  ⚠ Accès illisibles pour : ${health.illisibles.join(", ")}. Ils ne seront pas écrasés (voir Profil → Connexions).\n`);

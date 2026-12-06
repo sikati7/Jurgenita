@@ -73,12 +73,14 @@ function raw(method, pathname, { headers = {}, body } = {}) {
   });
 }
 
+// Requête légitime (outil en ligne de commande) : V-18 exige le signe explicite X-Jurgenita.
 const json = (method, pathname, value, headers = {}) =>
-  raw(method, pathname, { headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(value) });
+  raw(method, pathname, { headers: { "x-jurgenita": "1", "content-type": "application/json", ...headers }, body: JSON.stringify(value) });
 
 // État de référence de toutes les données qu'une action sensible pourrait modifier.
 async function snapshot() {
-  const read = async (p, brand) => (await raw("GET", p, { headers: brand ? { "x-marque": brand } : {} })).text;
+  // V-18 : lecture légitime d'un outil sans Sec-Fetch-Site → signe explicite X-Jurgenita.
+  const read = async (p, brand) => (await raw("GET", p, { headers: { "x-jurgenita": "1", ...(brand ? { "x-marque": brand } : {}) } })).text;
   return {
     calendrier: await read("/api/data/calendar"),
     calendrierKora: await read("/api/data/calendar", "kora"),
@@ -125,7 +127,7 @@ test("l'attaque de l'audit est bloquée : un autre site ne peut plus approuver u
     body: JSON.stringify({ id: "k2", statut: "approuvé" }),
   });
   assert.equal(res.status, 403);
-  const k2 = JSON.parse((await raw("GET", "/api/data/calendar")).text).find((x) => x.id === "k2");
+  const k2 = JSON.parse((await raw("GET", "/api/data/calendar", { headers: { "x-jurgenita": "1" } })).text).find((x) => x.id === "k2");
   assert.equal(k2.statut, "en validation");
 });
 
@@ -172,7 +174,7 @@ test("aucune requête préalable entre sites n'est autorisée (CORS)", async () 
 test("le client ne peut valider que depuis sa propre page de validation", async () => {
   const { body: link } = await json("POST", "/api/brand/validation-link", {}, { "x-marque": "kora" });
   const apiPath = `/api${link.chemin}`;
-  const { body: list } = await raw("GET", apiPath).then((r) => ({ body: JSON.parse(r.text) }));
+  const { body: list } = await raw("GET", apiPath, { headers: { "sec-fetch-site": "same-origin" } }).then((r) => ({ body: JSON.parse(r.text) }));
   const pending = list.contenus.find((x) => x.statut === "en validation");
   const decision = JSON.stringify({ id: pending.id, version: pending.version, decision: "approuver" });
 
@@ -180,7 +182,7 @@ test("le client ne peut valider que depuis sa propre page de validation", async 
     const res = await raw("POST", apiPath, build(decision));
     assert.ok([403, 415].includes(res.status), `${name} : statut ${res.status}`);
   }
-  const still = JSON.parse((await raw("GET", apiPath)).text).contenus.find((x) => x.id === pending.id);
+  const still = JSON.parse((await raw("GET", apiPath, { headers: { "sec-fetch-site": "same-origin" } })).text).contenus.find((x) => x.id === pending.id);
   assert.equal(still.statut, "en validation");
 
   // Depuis sa page (même site), le client valide normalement.
@@ -195,7 +197,8 @@ test("les requêtes légitimes de Jurgenita fonctionnent sous chaque nom local",
     const res = await json("POST", "/api/calendar", { date: "2026-12-05", plateforme: "Instagram", format: "Reel", sujet: `Test ${name}` }, { host: `${name}:${port}`, origin, "sec-fetch-site": "same-origin" });
     assert.equal(res.status, 200, name);
   }
-  // Un outil en ligne de commande (sans Origin) reste accepté s'il envoie du JSON.
+  // Un outil en ligne de commande (sans Origin ni Sec-Fetch-Site) reste accepté
+  // s'il envoie du JSON ET le signe explicite X-Jurgenita (V-18 ; helper json).
   assert.equal((await json("POST", "/api/drafts", { canal: "email", destinataire: "a@mail.example", objet: "o", texte: "t" })).status, 200);
 });
 

@@ -240,14 +240,14 @@ test("V-11 concurrence : 50 ajouts HTTP simultanés → 50 contenus, identifiant
   const { proc, pret } = lancer(rt);
   try {
     const url = await pret;
-    const avant = (await (await realFetch(`${url}/api/data/calendar?marque=${BRAND}`)).json()).length;
+    const avant = (await (await realFetch(`${url}/api/data/calendar?marque=${BRAND}`, { headers: { "x-jurgenita": "1" } })).json()).length;
     const reponses = await Promise.all(Array.from({ length: 50 }, (_, i) => realFetch(`${url}/api/calendar?marque=${BRAND}`, {
-      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sujet: `Concurrent fictif ${i}`, plateforme: "Facebook", date: "2026-02-01" }),
+      method: "POST", headers: { "x-jurgenita": "1", "content-type": "application/json" }, body: JSON.stringify({ sujet: `Concurrent fictif ${i}`, plateforme: "Facebook", date: "2026-02-01" }),
     })));
     assert.deepEqual(reponses.map((r) => r.status), Array(50).fill(200));
     const crees = await Promise.all(reponses.map((r) => r.json()));
     assert.equal(new Set(crees.map((c) => c.id)).size, 50, "identifiants uniques");
-    const liste = await (await realFetch(`${url}/api/data/calendar?marque=${BRAND}`)).json();
+    const liste = await (await realFetch(`${url}/api/data/calendar?marque=${BRAND}`, { headers: { "x-jurgenita": "1" } })).json();
     assert.equal(liste.length, avant + 50, "aucun ajout perdu");
     for (let i = 0; i < 50; i++) assert.equal(liste.filter((x) => x.sujet === `Concurrent fictif ${i}`).length, 1);
     const fichier = path.join(rt, "brands", BRAND, "calendar.json");
@@ -255,12 +255,12 @@ test("V-11 concurrence : 50 ajouts HTTP simultanés → 50 contenus, identifiant
     assert.deepEqual(temporaires(path.dirname(fichier)), []);
     // Corruption pendant que le serveur tourne : 409 explicite, sans extrait, rien d'écrasé.
     fs.writeFileSync(fichier, `[{"sujet": "${SECRET}"`);
-    const lecture = await realFetch(`${url}/api/data/calendar?marque=${BRAND}`);
+    const lecture = await realFetch(`${url}/api/data/calendar?marque=${BRAND}`, { headers: { "x-jurgenita": "1" } });
     assert.equal(lecture.status, 409);
     const corps = await lecture.text();
     assert.match(corps, /corrompu/);
     assert.ok(!corps.includes(SECRET));
-    const ajout = await realFetch(`${url}/api/calendar?marque=${BRAND}`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+    const ajout = await realFetch(`${url}/api/calendar?marque=${BRAND}`, { method: "POST", headers: { "x-jurgenita": "1", "content-type": "application/json" }, body: "{}" });
     assert.equal(ajout.status, 409);
     assert.equal(fs.readFileSync(fichier, "utf8"), `[{"sujet": "${SECRET}"`);
   } finally { await arreter(proc); }

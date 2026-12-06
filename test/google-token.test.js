@@ -54,7 +54,7 @@ async function startServer({ token = null, brandsJson = null } = {}) {
 
 function call(port, method, p, body, brand) {
   return new Promise((resolve, reject) => {
-    const req = http.request({ host: "127.0.0.1", port, method, path: p, headers: { "content-type": "application/json", ...(brand ? { "x-marque": brand } : {}) } }, (res) => {
+    const req = http.request({ host: "127.0.0.1", port, method, path: p, headers: { "x-jurgenita": "1", "content-type": "application/json", ...(brand ? { "x-marque": brand } : {}) } }, (res) => {
       let d = ""; res.on("data", (c) => (d += c)); res.on("end", () => { let json = null; try { json = JSON.parse(d); } catch { /* */ } resolve({ status: res.statusCode, body: json, text: d }); });
     });
     req.on("error", reject);
@@ -98,7 +98,7 @@ test("jeton Google absent : démarrage normal, Google simplement non connecté",
   try {
     const r = await exercise(srv.port);
     assert.equal(r.status.status, 200);
-    assert.deepEqual(r.status.body.connexions.gmail, { configure: true, connecte: false, avis_autorises: false, reconnexion: false });
+    assert.deepEqual(r.status.body.connexions.gmail, { configure: true, connecte: false, avis_autorises: false, reconnexion: false, jeton_refuse: false });
     assert.equal(r.inbox.status, 200);
     assert.equal(r.draft.status, 200);
     assert.ok(!r.draft.body.gmail, "pas de brouillon Gmail sans connexion");
@@ -112,7 +112,7 @@ for (const [name, content] of Object.entries(BROKEN)) {
     try {
       const r = await exercise(srv.port);
       assert.equal(r.status.status, 200, "le serveur répond");
-      assert.deepEqual(r.status.body.connexions.gmail, { configure: true, connecte: false, avis_autorises: false, reconnexion: true });
+      assert.deepEqual(r.status.body.connexions.gmail, { configure: true, connecte: false, avis_autorises: false, reconnexion: true, jeton_refuse: false });
       for (const key of ["inbox", "agenda", "community", "draft", "briefing"]) assert.equal(r[key].status, 200, key);
       assert.ok(Array.isArray(r.inbox.body) && r.inbox.body.length > 0, "boîte mail de démonstration servie à la place");
       assert.ok(!r.draft.body.gmail, "aucun brouillon tenté dans Gmail");
@@ -133,7 +133,7 @@ test("jeton Google valide : connecté, avis autorisés, aucun appel réseau au d
   try {
     const status = await call(srv.port, "GET", "/api/status");
     assert.equal(status.status, 200);
-    assert.deepEqual(status.body.connexions.gmail, { configure: true, connecte: true, avis_autorises: true, reconnexion: false });
+    assert.deepEqual(status.body.connexions.gmail, { configure: true, connecte: true, avis_autorises: true, reconnexion: false, jeton_refuse: false });
     assert.match(srv.logs(), /Gmail : connecté/);
     assert.deepEqual(fragments(srv.logs() + status.text), []);
   } finally { srv.stop(); }
@@ -143,7 +143,7 @@ test("jeton Google valide sans l'autorisation des avis : connecté, avis non aut
   const srv = await startServer({ token: JSON.stringify({ refresh_token: FAKE, scope: "https://www.googleapis.com/auth/gmail.readonly" }) });
   try {
     const status = await call(srv.port, "GET", "/api/status");
-    assert.deepEqual(status.body.connexions.gmail, { configure: true, connecte: true, avis_autorises: false, reconnexion: false });
+    assert.deepEqual(status.body.connexions.gmail, { configure: true, connecte: true, avis_autorises: false, reconnexion: false, jeton_refuse: false });
   } finally { srv.stop(); }
 });
 

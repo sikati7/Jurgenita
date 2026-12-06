@@ -50,7 +50,7 @@ after(() => {
 async function call(pathname, body, method = body === undefined ? "GET" : "POST", brand) {
   const res = await fetch(base + pathname, {
     method,
-    headers: { ...(brand ? { "x-marque": brand } : {}), ...(body === undefined ? {} : { "content-type": "application/json" }) },
+    headers: { "x-jurgenita": "1", ...(brand ? { "x-marque": brand } : {}), ...(body === undefined ? {} : { "content-type": "application/json" }) },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   return { status: res.status, body: await res.json() };
@@ -244,7 +244,7 @@ test("le générateur d'annonces exige un produit et respecte les limites Google
 test("la veille et le rapport client sont disponibles", async () => {
   const veille = (await call("/api/veille", {}, "POST", "kora")).body;
   assert.ok(veille.mentions.length > 0);
-  const { body } = await call("/api/rapport?marque=kora");
+  const { body } = await call("/api/rapport?marque=kora", {}); // V-18 : POST
   assert.equal(body.donnees.marque, "Maison Kora");
   assert.equal(body.donnees.publicite.total_depense, 485);
   assert.ok(body.analyse.recommandations.length > 0);

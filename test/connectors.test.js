@@ -97,8 +97,9 @@ const lastCall = (re) => calls.findLast((c) => re.test(c.url));
 
 test("Google : connexion, lecture de la boîte et de l'agenda", async () => {
   assert.equal(google.connected(), false);
-  assert.match(google.authUrl("http://127.0.0.1:3000/cb", "etat"), /business\.manage.*access_type=offline.*state=etat/);
-  await google.handleCallback("code", "http://127.0.0.1:3000/cb");
+  const pkce = google.nouveauPkce(); // V-20
+  assert.match(google.authUrl("http://127.0.0.1:3000/cb", "etat", pkce.challenge), /business\.manage.*access_type=offline.*state=etat.*code_challenge_method=S256/);
+  await google.handleCallback("code", "http://127.0.0.1:3000/cb", pkce.verifier);
   assert.equal(google.connected(), true);
   // N-04 : hasBusinessScope (jamais utilisée) a été supprimée ; le scope reste enregistré avec le jeton.
   assert.match(JSON.parse(fs.readFileSync(path.join(secretsDir, "google-token.json"), "utf8")).scope, /business\.manage/);
@@ -232,6 +233,6 @@ test("Une source en panne retombe sur les données de démo", async () => {
   const items = await sources.community(BRAND);
   assert.equal(items[0].id, "c1", "les commentaires de démo sont renvoyés");
   Object.assign(process.env, { META_IG_USER_ID: "ig1", META_PAGE_ID: "pg1", GOOGLE_BUSINESS_LOCATION: "accounts/1/locations/2" });
-  google.disconnect();
+  await google.disconnect(); // V-20 : révocation puis suppression locale
   assert.equal(google.connected(), false);
 });
