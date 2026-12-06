@@ -54,6 +54,7 @@ process.on("exit", () => verrouInstance.liberer());
 for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, () => process.exit(0));
 const security = await import("./src/security.js");
 const approbation = await import("./src/approbation.js");
+const entrees = await import("./src/entrees.js");
 const google = await import("./src/connectors/google.js");
 const meta = await import("./src/connectors/meta.js");
 const telegram = await import("./src/connectors/telegram.js");
@@ -215,7 +216,8 @@ const routes = {
     return brands.connectionStatus(brand);
   },
   "POST /api/brand/validation-link": async (body, brand) => ({ chemin: `/validation/${await brands.validationToken(brand)}` }),
-  "PUT /api/profile": (body, brand) => store.write("profile", { ...store.read("profile", brand), ...body }, brand),
+  // V-14 : seuls les champs du profil, avec leurs types et tailles (clé inconnue → 400).
+  "PUT /api/profile": (body, brand) => store.write("profile", { ...store.read("profile", brand), ...entrees.profil(body) }, brand),
 
   // Assistant
   "POST /api/briefing": (body, brand) => brain.briefing(brand),
@@ -237,7 +239,8 @@ const routes = {
   // Communauté
   "POST /api/community": (body, brand) => brain.communityTriage(brand),
   "POST /api/community/publish": async (body, brand) => {
-    if (!body.message?.trim()) throw fail(400, "Réponse vide");
+    if (typeof body.message === "string" && !body.message.trim()) throw fail(400, "Réponse vide");
+    body = entrees.reponseCommunaute(body); // V-14 : réseau, référence et message contrôlés avant tout appel
     if (body.reseau === "google") {
       if (!sources.googleState().avis_autorises) throw fail(400, "Avis Google non connectés (reconnectez Google depuis Profil → Connexions)");
       await google.replyReview(body.ref, body.message);
@@ -252,9 +255,11 @@ const routes = {
   // Calendrier, validation et publication
   // V-08 : le champ `approbation` n'est jamais accepté depuis une requête, ni
   // l'identifiant `id` (généré côté serveur, unique : aucun doublon possible).
-  "POST /api/calendar": (body, brand) => { const { approbation: _a, id: _id, ...contenu } = body; return store.append("calendar", { statut: "idée", heure: "18:00", legende: "", image_url: "", ...contenu }, brand); },
+  // V-14 : champs du formulaire uniquement (types, formats, tailles) ; aucun
+  // statut de publication ni champ réservé au circuit de publication.
+  "POST /api/calendar": (body, brand) => store.append("calendar", { statut: "idée", heure: "18:00", legende: "", image_url: "", ...entrees.creationContenu(body) }, brand),
   "POST /api/calendar/update": (body, brand) => {
-    const { id, ...changes } = body;
+    const { id, ...changes } = entrees.modificationContenu(body);
     if (changes.statut && !publisher.STATUTS.includes(changes.statut)) throw fail(400, "Statut inconnu");
     if (changes.statut === "publié") throw fail(400, "Utilisez « Publier maintenant »");
     publisher.verifierModification(brand, id, changes); // V-04 : rien pendant une publication, statut de publication figé

@@ -1,6 +1,8 @@
 // Connecteur Meta (API Graph) pour une marque : commentaires, messages privés,
 // statistiques, publication Instagram/Facebook et performances Meta Ads.
 // `cfg` vient de brands.config(marque).meta.
+import { RESEAUX_META, REF_META, MESSAGE_MAX } from "../entrees.js";
+
 const VERSION = () => process.env.META_GRAPH_VERSION || "v23.0";
 
 export const configured = (cfg) => Boolean(cfg.token && (cfg.igUserId || cfg.pageId));
@@ -113,7 +115,12 @@ export async function stats(cfg) {
 
 // Répond publiquement à un commentaire, ou en privé à un message.
 // Appelé uniquement sur clic explicite.
-export async function reply(cfg, { reseau, ref, message }) {
+export async function reply(cfg, { reseau, ref, message } = {}) {
+  // V-14 : la référence entre dans le chemin de l'API ; aucun caractère qui en
+  // change la cible (« / », « ? », « # », « . », « % », espace…). Refus avant tout appel.
+  if (!RESEAUX_META.includes(reseau)) throw Object.assign(new Error("Réseau inconnu"), { status: 400 });
+  if (typeof ref !== "string" || !REF_META.test(ref)) throw Object.assign(new Error("Référence Meta invalide : rien n'a été envoyé."), { status: 400 });
+  if (typeof message !== "string" || !message.trim() || message.length > MESSAGE_MAX) throw Object.assign(new Error("Message invalide : rien n'a été envoyé."), { status: 400 });
   if (reseau === "instagram") return graph(cfg, `${ref}/replies`, { message }, "POST");
   if (reseau === "facebook") return graph(cfg, `${ref}/comments`, { message }, "POST");
   if (reseau === "instagram_dm" || reseau === "messenger") {

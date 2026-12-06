@@ -7,6 +7,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { randomBytes } from "node:crypto";
 import * as store from "./store.js";
+import { COULEUR } from "./entrees.js";
 import {
   readJsonFile, readJsonFileRetrying, writeJsonAtomicAsync, removeFileAsync, withFileLock, leftoverTemps, describeUnreadable,
   FileBusyError, ReadOnlyFileError, AccessDeniedError,
@@ -30,9 +31,15 @@ export function get(id) {
   return brand;
 }
 
-export function create({ nom, couleur }) {
+export function create({ nom, couleur } = {}) {
   refuserPendantMaintenance(); // V-12 : avant tout effet (accès, fichiers)
-  if (!nom?.trim()) throw Object.assign(new Error("Donnez un nom à la marque"), { status: 400 });
+  if (typeof nom !== "string" || !nom.trim()) throw Object.assign(new Error("Donnez un nom à la marque"), { status: 400 });
+  // V-14 : nom sur une ligne, taille bornée ; couleur #rrggbb uniquement (elle
+  // est insérée dans un style : aucune déclaration CSS supplémentaire possible).
+  if (nom.trim().length > 60 || /[\x00-\x1f\x7f\u2028\u2029]/.test(nom)) throw Object.assign(new Error("Nom de marque invalide : une seule ligne, 60 caractères au plus."), { status: 400 });
+  if (couleur !== undefined && couleur !== null && couleur !== "" && (typeof couleur !== "string" || !COULEUR.test(couleur))) {
+    throw Object.assign(new Error("Couleur invalide : utilisez le format #rrggbb."), { status: 400 });
+  }
   const base = nom.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 30) || "marque";
   const brands = list();
   let id = base;

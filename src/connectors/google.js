@@ -4,6 +4,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { nomAvisValide } from "../entrees.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const TOKEN_FILE = path.join(process.env.JURGENITA_SECRETS_DIR || path.join(here, "..", "..", "data", "secrets"), "google-token.json");
@@ -222,5 +223,9 @@ export async function reviews(location) {
 }
 
 export async function replyReview(name, comment) {
+  // V-14 : le nom de l'avis entre dans le chemin de l'API ; il doit désigner un
+  // avis de l'établissement configuré, sans caractère qui change la cible.
+  if (!nomAvisValide(name)) throw Object.assign(new Error("Référence d'avis Google invalide : rien n'a été envoyé."), { status: 400 });
+  if (typeof comment !== "string" || !comment.trim() || comment.length > 4000) throw Object.assign(new Error("Réponse invalide : rien n'a été envoyé."), { status: 400 });
   return gfetch(`https://mybusiness.googleapis.com/v4/${name}/reply`, { method: "PUT", body: JSON.stringify({ comment }) });
 }

@@ -165,7 +165,7 @@ test("P-2 (3) : requêtes API forgées avec un identifiant imposé → identifia
     const call = appel(await url);
     const { body: existant } = await call("/api/calendar", { date: demain(), plateforme: "Facebook", format: "Post", sujet: "Existant", legende: "E" });
     const forges = [];
-    for (let i = 0; i < 3; i++) forges.push((await call("/api/calendar", { id: existant.id, date: "2026-01-01", plateforme: "Facebook", format: "Post", sujet: `Forgé ${i}`, statut: "approuvé" })).body);
+    for (let i = 0; i < 3; i++) forges.push((await call("/api/calendar", { id: existant.id, date: "2026-01-01", plateforme: "Facebook", format: "Post", sujet: `Forgé ${i}`, statut: "brouillon" })).body);
     for (const f of forges) assert.notEqual(f.id, existant.id, "identifiant fourni ignoré");
     const cal = (await call("/api/data/calendar")).body;
     const ids = cal.map((x) => x.id);

@@ -165,8 +165,21 @@ test("V-08 : un objet « approbation » injecté dans une requête est toujours 
   // Création directe « approuvée » avec une approbation forgée (empreinte exacte !).
   const contenu = { date: "2026-01-01", heure: "10:00", plateforme: "Facebook", format: "Post", sujet: "Forgé", legende: "F", image_url: "" };
   const forgee = { empreinte: empreinte(contenu), par: "client", le: "2026-01-01T00:00:00.000Z" };
-  const { body: cree } = await call("/api/calendar", { ...contenu, statut: "approuvé", approbation: forgee });
+  // V-14 : la création directe « approuvée » est refusée, rien n'est créé.
+  const avant = (await call("/api/data/calendar")).body.length;
+  const refus = await call("/api/calendar", { ...contenu, statut: "approuvé", approbation: forgee });
+  assert.equal(refus.status, 400, "création « approuvé » refusée");
+  assert.equal((await call("/api/data/calendar")).body.length, avant, "aucun contenu créé");
+  // Création ordinaire : l'approbation forgée est ignorée.
+  const { body: cree } = await call("/api/calendar", { ...contenu, statut: "brouillon", approbation: forgee });
   assert.equal(cree.approbation, undefined, "création : champ ignoré");
+  // Contenu « approuvé » sans approbation réelle présent dans les données
+  // (ancien fichier, restauration…) : la publication reste bloquée (V-08).
+  const fichier = path.join(tmp, "runtime-serveur", "brands", "kora", "calendar.json");
+  const liste = JSON.parse(fs.readFileSync(fichier, "utf8"));
+  liste.find((x) => x.id === cree.id).statut = "approuvé";
+  fs.writeFileSync(`${fichier}.test-v08`, JSON.stringify(liste));
+  fs.renameSync(`${fichier}.test-v08`, fichier);
   const p = await call("/api/calendar/publish", { id: cree.id });
   assert.equal(p.status, 409, "contenu « approuvé » sans approbation réelle : bloqué");
   assert.equal((await item(cree.id)).statut, "en validation", "renvoyé à une nouvelle validation");

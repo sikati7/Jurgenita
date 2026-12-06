@@ -18,6 +18,13 @@ function adresseExpediteur(de) {
   return /^[^\s,;<>"]+@[^\s,;<>"]+$/.test(seule) ? seule : "";
 }
 
+// Couleur d'une marque prête à insérer dans un style (V-14) : #rrggbb
+// uniquement, sinon la couleur par défaut (une valeur ancienne ou restaurée ne
+// peut ajouter aucune déclaration CSS : url(), position, calque…).
+function couleurSure(couleur) {
+  return typeof couleur === "string" && /^#[0-9a-fA-F]{6}$/.test(couleur) ? couleur : "#4fd8ff";
+}
+
 function el(tag, attrs = {}, ...children) {
   const node = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs)) {
@@ -1010,7 +1017,7 @@ function renderBrandsAdmin() {
   $("#brands-list").replaceChildren(...state.brands.map((b) =>
     el("li", {},
       el("div", { class: "row" },
-        el("span", { class: "from" }, el("span", { class: "brand-swatch", style: `display:inline-block;margin-right:8px;background:${b.couleur}` }), b.nom, b.id === state.brand ? " (active)" : ""),
+        el("span", { class: "from" }, el("span", { class: "brand-swatch", style: `display:inline-block;margin-right:8px;background:${couleurSure(b.couleur)}` }), b.nom, b.id === state.brand ? " (active)" : ""),
         el("span", { class: "meta" },
           b.id !== state.brand ? el("button", { class: "btn small", onclick: () => setBrand(b.id) }, "Activer") : null,
           state.brands.length > 1 ? el("button", { class: "btn small danger", style: "margin:0", onclick: async () => {
@@ -1252,7 +1259,7 @@ async function loadStatus() {
   badge.title = status.mode === "live" ? status.modele : "Ajoutez une clé API pour le mode réel";
   badge.classList.toggle("demo", status.mode !== "live");
   $("#brand-select").replaceChildren(...state.brands.map((b) => el("option", { value: b.id, selected: b.id === state.brand }, b.nom)));
-  $("#brand-swatch").style.background = state.brands.find((b) => b.id === state.brand)?.couleur || "";
+  $("#brand-swatch").style.background = couleurSure(state.brands.find((b) => b.id === state.brand)?.couleur);
   renderStudioChips();
   fillPlatformSelect();
 }
