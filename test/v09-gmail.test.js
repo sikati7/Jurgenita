@@ -223,7 +223,8 @@ test("V-09 HTTP : les autres canaux que l'email ne sont pas affectés", async ()
 // La fonction est extraite du fichier réellement servi au navigateur, puis
 // exécutée isolément (aucun DOM nécessaire).
 function chargerAdresseExpediteur() {
-  const source = fs.readFileSync(path.join(root, "public", "app.js"), "utf8");
+  // Fins de ligne normalisées : sous Windows, Git peut extraire le fichier en CRLF.
+  const source = fs.readFileSync(path.join(root, "public", "app.js"), "utf8").replace(/\r\n/g, "\n");
   const m = source.match(/^function adresseExpediteur\(de\) \{\n[\s\S]*?\n\}$/m);
   assert.ok(m, "fonction adresseExpediteur introuvable dans public/app.js");
   assert.match(source, /const address = adresseExpediteur\(m\.de\);/, "l'interface utilise bien cette fonction");
