@@ -39,6 +39,19 @@ const store = await import("./src/store.js");
 const brands = await import("./src/brands.js");
 const sources = await import("./src/sources.js");
 const publisher = await import("./src/publisher.js");
+const maintenance = await import("./src/maintenance.js");
+const instance = await import("./src/instance.js");
+
+// V-12 : une seule instance par dossier de données (verrous en mémoire).
+let verrouInstance;
+try {
+  verrouInstance = instance.acquerir(store.dossierRuntime());
+} catch (err) {
+  fs.writeSync(2, `\n  ✗ ${err.message}\n\n`);
+  process.exit(1);
+}
+process.on("exit", () => verrouInstance.liberer());
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, () => process.exit(0));
 const security = await import("./src/security.js");
 const approbation = await import("./src/approbation.js");
 const google = await import("./src/connectors/google.js");
@@ -283,7 +296,16 @@ const routes = {
     await sendTelegramBriefing();
     return { ok: true };
   },
-  "POST /api/reset": () => (store.reset(), { ok: true }),
+  // Maintenance des données (V-12) : réinitialisation par périmètre et
+  // restauration, toujours après sauvegarde complète, confirmées en deux temps.
+  "GET /api/maintenance/sauvegardes": () => maintenance.listerSauvegardes(),
+  "POST /api/maintenance/proteger": () => maintenance.reproteger(),
+  "POST /api/maintenance/preparer": (body) => maintenance.preparer(body),
+  "POST /api/maintenance/executer": (body) => maintenance.executer(body),
+  // Ancienne réinitialisation destructrice : supprimée.
+  "POST /api/reset": () => {
+    throw fail(410, "L'ancienne réinitialisation (effacement sans sauvegarde) n'existe plus. Utilisez Profil → Données et sauvegardes : chaque réinitialisation est précédée d'une sauvegarde complète et peut être annulée par une restauration.");
+  },
 };
 
 // Espace de validation du client : accessible avec le seul lien secret.
@@ -365,6 +387,17 @@ const server = http.createServer(async (req, res) => {
 
   const url = new URL(req.url, "http://x");
   try {
+    // V-12 : données indisponibles (reprise impossible, état incohérent) →
+    // seul l'état est servi, jamais de données d'origine à la place.
+    if (store.indisponibilite() && (url.pathname.startsWith("/api/") || url.pathname.startsWith("/auth/"))) {
+      if (req.method === "GET" && url.pathname === "/api/status") return send(res, 200, { mode: LIVE ? "live" : "demo", indisponible: store.indisponibilite() });
+      return send(res, 503, { erreur: `Données indisponibles : ${store.indisponibilite()}` }, { "retry-after": "60" });
+    }
+    // V-12 : pendant une maintenance, toute demande qui modifie est refusée
+    // AVANT le moindre effet (suppression de marque, accès, appels externes…).
+    if (store.enMaintenance() && req.method !== "GET" && !url.pathname.startsWith("/api/maintenance/")) {
+      return send(res, 409, { erreur: "Maintenance des données en cours (sauvegarde, réinitialisation ou restauration) : rien n'a été modifié. Réessayez dans un instant." });
+    }
     if (url.pathname.startsWith("/auth/google")) return await handleAuth(req, res, url);
     if (url.pathname.startsWith("/api/validation/")) return await handleValidation(req, res, url);
     if (url.pathname.startsWith("/validation/")) return serveFile(res, path.join(PUBLIC_DIR, "validation.html"));
@@ -398,14 +431,33 @@ const server = http.createServer(async (req, res) => {
 // avertissement persistant (journal, Profil → Connexions).
 await secretDir.ensureSecretsDir();
 
+// V-12 : une sauvegarde, réinitialisation ou restauration interrompue par un
+// arrêt est terminée ou annulée (sans rien supprimer) AVANT toute requête ;
+// le registre des publications est amorcé (publications antérieures). Si la
+// reprise échoue ou si l'état est incohérent, les données restent
+// INDISPONIBLES (503) : jamais de démarrage normal sur un dossier partiel.
+{
+  const etat = await maintenance.demarrer();
+  for (const m of etat.messages) console.warn(`  ⚠ Maintenance des données : ${m}.`);
+  if (!etat.ok) {
+    store.rendreIndisponible(`${etat.problemes.join(" ; ")}. Rien n'a été supprimé : vérifiez le dossier des sauvegardes (${maintenance.dossierSauvegardes()}), puis redémarrez Jurgenita.`);
+    for (const m of etat.problemes) console.error(`  ✗ Maintenance des données : ${m}. Données indisponibles.`);
+  }
+}
+
 // V-04 : publications interrompues par un arrêt (« publication en cours » au
 // démarrage) → « à vérifier », jamais republiées automatiquement.
-for (const r of publisher.recupererPublicationsInterrompues()) {
+for (const r of store.indisponibilite() ? [] : publisher.recupererPublicationsInterrompues()) {
   console.warn(`  ⚠ ${r.nom} — publication interrompue sur ${r.plateforme} (« ${r.sujet} ») : vérifiez si elle est en ligne avant toute nouvelle tentative (Calendrier).`);
 }
 
 server.listen(PORT, HOST, () => {
   allowedHosts = security.allowedHosts(server.address().port);
+  if (store.indisponibilite()) {
+    console.log(`\n  ◉ JURGENITA — http://${HOST}:${server.address().port}`);
+    console.error(`  ✗ DONNÉES INDISPONIBLES : ${store.indisponibilite()}\n`);
+    return;
+  }
   const c = sources.connections(brands.defaultId());
   console.log(`\n  ◉ JURGENITA en ligne — http://${HOST}:${server.address().port}`);
   console.log(LIVE ? `    Cerveau : ${brain.MODEL}` : "    Cerveau : mode démo (ajoutez ANTHROPIC_API_KEY dans .env)");
@@ -434,7 +486,7 @@ server.listen(PORT, HOST, () => {
 let passageEnCours = false;
 if (!process.env.JURGENITA_NO_SCHEDULER) {
   setInterval(() => {
-    if (passageEnCours) return;
+    if (passageEnCours || store.indisponibilite()) return;
     passageEnCours = true;
     publisher.tick(notify).catch((err) => console.error("[publication]", err.message)).finally(() => { passageEnCours = false; });
   }, 60_000);
@@ -452,7 +504,7 @@ if (telegram.configured()) {
 
   // Briefing automatique à l'heure de réveil (heure de Paris).
   setInterval(async () => {
-    if (!telegram.ready()) return;
+    if (!telegram.ready() || store.enMaintenance() || store.indisponibilite()) return; // V-12
     const now = new Date();
     const hm = now.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit", timeZone: "Europe/Paris" });
     if (hm !== store.read("profile", brands.defaultId()).heure_reveil || lastTelegramBriefing === now.toDateString()) return;

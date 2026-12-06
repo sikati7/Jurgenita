@@ -247,7 +247,17 @@
           <h3 class="sub">Mémoire de Jurgenita</h3>
           <ul id="notes" class="list"></ul>
         </div>
-        <button class="btn danger" id="btn-reset">Réinitialiser les données de démo</button>
+        <div class="card" id="maintenance">
+          <h3 class="sub">Données et sauvegardes</h3>
+          <p class="muted">Avant toute réinitialisation ou restauration, Jurgenita sauvegarde l'intégralité des données de travail. Rien n'est supprimé : une sauvegarde peut toujours être restaurée.</p>
+          <div class="row">
+            <button class="btn danger flat" id="btn-reset-demo">Réinitialiser les contenus de démonstration…</button>
+            <button class="btn danger flat" id="btn-reset-tout">Réinitialiser les données non publiées…</button>
+          </div>
+          <div id="maintenance-apercu"></div>
+          <h3 class="sub">Sauvegardes</h3>
+          <ul id="sauvegardes" class="list"></ul>
+        </div>
       </section>
     </main>
 

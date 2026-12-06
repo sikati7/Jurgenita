@@ -28,6 +28,12 @@ import * as brands from "./brands.js";
 import * as sources from "./sources.js";
 import * as meta from "./connectors/meta.js";
 import { approbationValide, statutApresRetrait } from "./approbation.js";
+import * as store from "./store.js";
+import * as registre from "./registre-publications.js";
+
+// V-12 : pendant une maintenance des données (sauvegarde, réinitialisation,
+// restauration), aucune publication ne démarre et le programmateur est en pause.
+const EN_MAINTENANCE = "Maintenance des données en cours : aucune publication n'est lancée. Réessayez dans un instant.";
 
 // Statuts d'un contenu, dans l'ordre du circuit de validation.
 export const STATUTS = ["idée", "brouillon", "en validation", "modifs demandées", "approuvé", "publication en cours", "publié", "à vérifier", "à publier manuellement", "échec"];
@@ -62,6 +68,8 @@ export function acquerirVerrou(brand, id, dest) {
 }
 
 export const verrouille = (brand, id, dest) => verrous.has(cle(brand, id, dest));
+// Nombre de publications en cours dans ce processus (contrôlé avant toute maintenance, V-12).
+export const verrousActifs = () => verrous.size;
 
 // V-08 : contenu « approuvé » sans approbation valide (ancienne donnée, contenu
 // modifié, empreinte altérée) → renvoyé à une nouvelle validation.
@@ -77,6 +85,7 @@ const verrouilleContenu = (brand, id) => [...verrous.keys()].some((k) => { const
 // Publication (chemin unique : programmateur et bouton « Publier maintenant »).
 // ---------------------------------------------------------------------------
 export async function publishNow(brand, id) {
+  if (store.enMaintenance()) throw erreur(409, EN_MAINTENANCE);
   // État actuel, relu ici ; identifiant en double → 409, rien n'est publié.
   const item = sources.calendarItem(brand, id);
   if (!item) throw erreur(404, "Contenu introuvable");
@@ -94,12 +103,33 @@ export async function publishNow(brand, id) {
     throw Object.assign(erreur(400, `${item.plateforme} n'est pas connecté pour publier automatiquement : publiez-le à la main`), { nonConnecte: true });
   }
   const dest = destination(cfg, item.plateforme);
+  // V-12 (C-1) : le registre durable fait foi, même si le calendrier a été
+  // restauré ou modifié. Registre illisible → 409 (lire() le signale).
+  const historiqueReg = registre.lire(store.dossierRuntime()).get(`${brand}\0${id}`);
+  if (historiqueReg?.ouvertes.length) {
+    throw erreur(409, "Une tentative de publication précédente de ce contenu n'a pas de résultat connu : vérifiez sur le réseau social avant toute nouvelle tentative.");
+  }
+  const precedentes = Array.isArray(item.publications_precedentes) ? item.publications_precedentes.length : 0;
+  if (historiqueReg && historiqueReg.publications > precedentes) {
+    throw erreur(409, "Ce contenu a déjà été publié (registre des publications). Pour le publier à nouveau, utilisez « Préparer une nouvelle publication ».");
+  }
   // Les contrôles ci-dessus, le verrou et l'état durable ci-dessous s'exécutent
   // d'un seul tenant (aucun await) : aucune autre demande ne peut s'intercaler.
   const verrou = acquerirVerrou(brand, id, dest);
   try {
+    // V-12 (C-1) : tentative inscrite au registre durable AVANT l'appel au réseau
+    // social ; si elle ne peut pas l'être, rien n'est publié.
+    registre.inscrire(store.dossierRuntime(), { marque: brand, id, type: "tentative", tentative: verrou.tentative, destination: dest });
+  } catch (err) {
+    verrou.liberer();
+    throw err;
+  }
+  try {
     sources.updateCalendarItem(brand, id, { statut: EN_COURS, publication: { destination: dest, tentative: verrou.tentative, debut: verrou.debut }, erreur: "" });
   } catch (err) {
+    // Rien n'a été envoyé : la tentative est close « non publié » (sinon elle
+    // reste ouverte et bloque, par prudence, toute nouvelle tentative).
+    try { registre.inscrire(store.dossierRuntime(), { marque: brand, id, type: "non_publie", tentative: verrou.tentative }); } catch { /* reste ouverte : prudent */ }
     verrou.liberer();
     throw err;
   }
@@ -115,9 +145,12 @@ export async function publishNow(brand, id) {
         });
         throw Object.assign(new Error(`${item.plateforme} : résultat incertain, vérifiez la publication sur le réseau social avant de réessayer.`), { incertain: true });
       }
+      // Refus clair de la plateforme : rien n'a été publié (le registre le note).
+      try { registre.inscrire(store.dossierRuntime(), { marque: brand, id, type: "non_publie", tentative: verrou.tentative, destination: dest }); } catch { /* reste considéré comme peut-être publié : prudent */ }
       sources.updateCalendarItem(brand, id, { statut: "échec", erreur: err.message, publication: null });
       throw err;
     }
+    try { registre.inscrire(store.dossierRuntime(), { marque: brand, id, type: "publie", post_id: postId, tentative: verrou.tentative, destination: dest }); } catch { /* la tentative est déjà inscrite : le contenu reste considéré comme publié */ }
     return sources.updateCalendarItem(brand, id, { statut: "publié", post_id: postId || "", publie_le: new Date().toISOString(), erreur: "", publication: null });
   } finally {
     verrou.liberer();
@@ -147,13 +180,16 @@ export function recupererPublicationsInterrompues() {
 
 // Après vérification sur le réseau social : vous indiquez le résultat réel.
 export function resolveUncertain(brand, id, { publie, post_id } = {}) {
+  if (store.enMaintenance()) throw erreur(409, EN_MAINTENANCE);
   const item = sources.calendarItem(brand, id);
   if (!item) throw erreur(404, "Contenu introuvable");
   if (item.statut !== A_VERIFIER) throw erreur(409, "Ce contenu n'attend pas de vérification");
   if (publie === true) {
+    registre.inscrire(store.dossierRuntime(), { marque: brand, id, type: "publie", post_id: typeof post_id === "string" ? post_id.trim() : "", destination: item.publication?.destination, source: "verification" });
     return sources.updateCalendarItem(brand, id, { statut: "publié", post_id: typeof post_id === "string" ? post_id.trim().slice(0, 200) : "", publie_le: new Date().toISOString(), verifie_manuellement: true, erreur: "", publication: null });
   }
   if (publie === false) {
+    registre.inscrire(store.dossierRuntime(), { marque: brand, id, type: "non_publie", source: "verification" });
     return sources.updateCalendarItem(brand, id, { statut: "échec", erreur: "Non publié (vérifié par vous). Remettez-le en brouillon pour le relancer dans le circuit de validation.", publication: null });
   }
   throw erreur(400, "Indiquez si le contenu est publié (publie : true ou false)");
@@ -198,6 +234,7 @@ const due = (item, now) => item.statut === "approuvé" && item.date && new Date(
 // fait uniquement par publishNow, sur cet état relu.
 export async function tick(notify = async () => {}, now = new Date()) {
   const done = [];
+  if (store.enMaintenance() || store.indisponibilite()) return done; // V-12 : programmateur en pause
   for (const r of recupererPublicationsInterrompues()) {
     await notify(`⚠ ${r.nom} — publication interrompue sur ${r.plateforme} : « ${r.sujet} ». Vérifiez si elle est en ligne avant toute nouvelle tentative.`);
     done.push({ marque: r.marque, id: r.id, statut: A_VERIFIER });

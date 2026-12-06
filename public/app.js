@@ -813,6 +813,7 @@ async function renderProfile() {
     el("button", { class: "btn primary", type: "submit" }, "Enregistrer"));
   renderConnections();
   renderBrandsAdmin();
+  renderSauvegardes();
   $("#notes").replaceChildren(...(notes.length
     ? notes.map((x) => el("li", {}, x.note, el("div", { class: "date" }, fmtDate(x.date))))
     : [el("li", { class: "muted" }, "Rien pour l'instant. Dites par exemple « Retiens que je ne tourne jamais le lundi ».")]));
@@ -831,12 +832,97 @@ $("#profile-form").addEventListener("submit", async (e) => {
   toast("Profil enregistré");
 });
 
-$("#btn-reset").addEventListener("click", async () => {
-  if (!confirm("Effacer le calendrier, les brouillons et la mémoire ajoutés ?")) return;
-  await api("/api/reset", {});
-  toast("Données réinitialisées");
-  renderProfile();
-});
+// --- Données et sauvegardes (V-12) -----------------------------------------
+// Deux temps, contrôlés par le serveur : un aperçu (avec un jeton valable deux
+// minutes, utilisable une fois), puis l'exécution avec la phrase exacte.
+const PERIMETRE_LIBELLE = {
+  DEMO: "Contenus de démonstration : les contenus marqués « démo » reviennent à leur état d'origine. Tout le reste est conservé.",
+  TOUT: "Données non publiées : contenus non publiés et non approuvés, brouillons, mémoire et veille reviennent à leur état d'origine. Marques, profils, publications, approbations et historiques sont conservés.",
+};
+const octets = (n) => (n == null ? "?" : n < 1024 ? `${n} o` : n < 1048576 ? `${(n / 1024).toFixed(1)} Ko` : `${(n / 1048576).toFixed(1)} Mo`);
+const LIBELLES_DETAILS = {
+  contenus_demo_remis_a_l_origine: "contenus de démonstration remis à l'origine",
+  contenus_demo_publies_conserves: "contenus de démonstration publiés conservés",
+  contenus_reinitialises: "contenus non publiés réinitialisés",
+  contenus_conserves: "contenus publiés ou approuvés conservés",
+  fichiers_remis_a_l_origine: "fichiers remis à l'origine",
+  contenus_a_reapprouver: "contenus à approuver de nouveau",
+  contenus_publies_conserves: "contenus publiés (ou peut-être publiés) conservés dans leur état actuel",
+  contenus_deja_publies_non_ramenes: "contenus déjà publiés non ramenés",
+  contenus_actuels_conserves: "contenus actuels approuvés ou publiés conservés",
+  contenus_actuels_retires: "contenus actuels non publiés remplacés par la sauvegarde",
+  marques_actuelles_conservees: "marques actuelles conservées",
+  contenus_historique_inconnu: "contenus ramenés « à vérifier » (publication antérieure possible)",
+  contenus_en_validation_retires: "contenus soumis au client retirés (leurs liens de validation ne fonctionneront plus)",
+  marques_ramenees: "marques supprimées depuis, ramenées par la restauration",
+};
+
+function afficherApercu(demande, preparation) {
+  const a = preparation.apercu;
+  const zone = $("#maintenance-apercu");
+  const titre = demande.operation === "restauration" ? `Restaurer la sauvegarde ${demande.sauvegarde}` : PERIMETRE_LIBELLE[demande.perimetre];
+  const liste = (nom, l) => (l.length ? el("li", {}, `${nom} : ${l.join(", ")}`) : null);
+  const details = Object.entries(a.details || {}).map(([k, v]) => el("li", {}, `${LIBELLES_DETAILS[k] || k} : ${Array.isArray(v) ? v.join(", ") || "aucun" : v}`));
+  const saisie = el("input", { type: "text", autocomplete: "off", spellcheck: "false", placeholder: preparation.phrase, "aria-label": "Phrase de confirmation" });
+  const bouton = el("button", { class: "btn danger flat", disabled: true }, "Confirmer");
+  saisie.addEventListener("input", () => { bouton.disabled = saisie.value !== preparation.phrase; });
+  bouton.addEventListener("click", async () => {
+    bouton.disabled = true;
+    try {
+      const r = await api("/api/maintenance/executer", { ...demande, jeton: preparation.jeton, phrase: saisie.value });
+      zone.replaceChildren();
+      toast(r.sauvegarde_creee ? `Terminé. Sauvegarde créée : ${r.sauvegarde_creee}` : "Terminé");
+      for (const w of r.avertissements || []) toast(w);
+      await renderProfile();
+    } catch (err) {
+      toast(err.message);
+      zone.replaceChildren();
+    }
+  });
+  zone.replaceChildren(el("div", { class: "apercu-maintenance" },
+    el("p", {}, el("strong", {}, titre)),
+    el("p", { class: "muted" }, `Sauvegarde préalable : ${a.sauvegarde_prealable}.`),
+    el("ul", {},
+      liste("Fichiers modifiés", a.modifies),
+      liste("Fichiers retirés du dossier de travail (déplacés dans la sauvegarde)", a.retires),
+      liste("Fichiers ajoutés", a.ajoutes),
+      el("li", {}, `Fichiers inchangés : ${a.inchanges}`),
+      ...details),
+    el("p", { class: "muted" }, `Conservé : ${a.conserve.join(" ; ")}.`),
+    el("p", {}, "Pour confirmer, tapez exactement : ", el("code", {}, preparation.phrase), ` (avant ${new Date(preparation.expire_le).toLocaleTimeString()})`),
+    el("div", { class: "row" }, saisie, bouton,
+      el("button", { class: "btn small", onclick: () => zone.replaceChildren() }, "Annuler"))));
+  saisie.focus();
+}
+
+async function preparerMaintenance(demande) {
+  try { afficherApercu(demande, await api("/api/maintenance/preparer", demande)); } catch (err) { toast(err.message); }
+}
+$("#btn-reset-demo").addEventListener("click", () => preparerMaintenance({ operation: "reinitialisation", perimetre: "DEMO" }));
+$("#btn-reset-tout").addEventListener("click", () => preparerMaintenance({ operation: "reinitialisation", perimetre: "TOUT" }));
+
+async function renderSauvegardes() {
+  const ul = $("#sauvegardes");
+  let r;
+  try { r = await api("/api/maintenance/sauvegardes"); } catch (err) { ul.replaceChildren(el("li", { class: "muted" }, err.message)); return; }
+  const protection = r.protection?.ok
+    ? null
+    : el("li", { class: "alerte" },
+      el("span", {}, `Sauvegardes insuffisamment protégées (${r.protection?.motif || "état inconnu"}) : aucune restauration tant qu'elles ne sont pas reprotégées. `),
+      el("button", { class: "btn small", onclick: async () => {
+        try { await api("/api/maintenance/proteger", {}); toast("Sauvegardes reprotégées"); } catch (err) { toast(err.message); }
+        renderSauvegardes();
+      } }, "Reprotéger"));
+  if (!r.sauvegardes.length) { ul.replaceChildren(...[protection, el("li", { class: "muted" }, "Aucune sauvegarde pour le moment.")].filter(Boolean)); return; }
+  ul.replaceChildren(...[protection,
+    el("li", { class: "muted" }, `${r.sauvegardes.length} sauvegarde(s), ${octets(r.taille_totale)} au total. Elles ne sont jamais supprimées automatiquement. Une seule instance de Jurgenita peut utiliser ces données à la fois.`),
+    ...r.sauvegardes.map((s) => el("li", {},
+      el("span", {}, `${s.cree ? new Date(s.cree).toLocaleString() : s.id} — avant ${s.operation === "restauration" ? "restauration" : `réinitialisation ${s.perimetre || ""}`} — ${s.fichiers ?? "?"} fichier(s), ${octets(s.taille)} — `,
+        s.integrite === "intacte" ? "intacte" : el("strong", {}, `${s.integrite === "incomplete" ? "incomplète" : "altérée"} (${s.motif})`)),
+      s.integrite === "intacte" && r.protection?.ok
+        ? el("button", { class: "btn small", onclick: () => preparerMaintenance({ operation: "restauration", sauvegarde: s.id }) }, "Restaurer…")
+        : null))].filter(Boolean));
+}
 
 function renderConnections() {
   const c = state.connexions;
@@ -1135,6 +1221,13 @@ async function loadStatus() {
     state.brand = null;
     status = await api("/api/status");
   }
+  // V-12 : données indisponibles (reprise impossible, état incohérent) :
+  // bannière explicite, rien d'autre n'est chargé.
+  if (status.indisponible) {
+    document.body.prepend(el("div", { class: "banniere-indisponible", role: "alert" },
+      el("strong", {}, "Données indisponibles. "), status.indisponible));
+    throw Object.assign(new Error("Données indisponibles"), { indisponible: true });
+  }
   state.brand = status.marque;
   storage("jurgenita.brand", state.brand);
   state.brands = status.marques;
@@ -1224,8 +1317,9 @@ async function boot() {
   $("#brand-select").addEventListener("change", (e) => setBrand(e.target.value));
   try {
     await loadStatus();
-  } catch {
-    $("#mode").textContent = "Hors ligne";
+  } catch (err) {
+    $("#mode").textContent = err.indisponible ? "Indisponible" : "Hors ligne";
+    if (err.indisponible) return; // V-12 : rien n'est chargé tant que les données sont indisponibles
   }
   $("#cal-date").value = tomorrow();
   initAlarm();

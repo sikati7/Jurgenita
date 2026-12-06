@@ -17,6 +17,11 @@ import { brandsDir, avantEcriture, diagnostiquerAcces } from "./secret-dir.js";
 const SECRETS_DIR = brandsDir();
 
 export const list = () => store.read("brands");
+// V-12 : aucune modification de marque pendant une maintenance des données
+// (sinon un effet irréversible, comme la suppression des accès, précéderait le refus).
+function refuserPendantMaintenance() {
+  if (store.enMaintenance()) throw Object.assign(new Error("Maintenance des données en cours : rien n'a été modifié. Réessayez dans un instant."), { status: 409 });
+}
 export const defaultId = () => list()[0]?.id;
 
 export function get(id) {
@@ -26,6 +31,7 @@ export function get(id) {
 }
 
 export function create({ nom, couleur }) {
+  refuserPendantMaintenance(); // V-12 : avant tout effet (accès, fichiers)
   if (!nom?.trim()) throw Object.assign(new Error("Donnez un nom à la marque"), { status: 400 });
   const base = nom.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 30) || "marque";
   const brands = list();
@@ -65,6 +71,7 @@ export function create({ nom, couleur }) {
 // lecture seule), la marque reste en place avec ses accès, sans orphelin.
 // Une seule suppression à la fois, pour garder toujours au moins une marque.
 export async function remove(id) {
+  refuserPendantMaintenance(); // V-12 : avant tout effet (accès, fichiers)
   await withFileLock(REMOVALS_QUEUE, () => updateSecrets(id, async () => {
     if (list().length <= 1) throw Object.assign(new Error("Gardez au moins une marque"), { status: 400 });
     get(id);
@@ -324,6 +331,7 @@ export const CONFIG_FIELDS = [
 ];
 
 export async function saveConfig(id, values) {
+  refuserPendantMaintenance(); // V-12 : avant tout effet (accès, fichiers)
   get(id);
   await updateSecrets(id, async () => {
     get(id); // revérifiée dans la file : la marque a pu être supprimée entre-temps (404, rien n'est écrit)

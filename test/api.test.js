@@ -109,8 +109,11 @@ test("le calendrier et les brouillons sont enregistrés hors des données de dé
   const calendar = (await call("/api/data/calendar")).body;
   assert.ok(calendar.some((x) => x.id === added.id));
   assert.ok(fs.existsSync(path.join(runtimeDir, "brands", "resto-afrik", "calendar.json")));
-  await call("/api/reset", {});
-  assert.ok(!(await call("/api/data/calendar")).body.some((x) => x.id === added.id));
+  // V-12 : l'ancienne réinitialisation destructrice n'existe plus (410) et n'efface rien.
+  const reset = await call("/api/reset", {});
+  assert.equal(reset.status, 410);
+  assert.match(reset.body.erreur, /sauvegarde/);
+  assert.ok((await call("/api/data/calendar")).body.some((x) => x.id === added.id));
 });
 
 test("Telegram et la publication Meta refusent tant qu'ils ne sont pas configurés", async () => {

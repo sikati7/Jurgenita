@@ -78,6 +78,9 @@ const MAINTENANT = new Date("2026-06-01T12:00:00");
 beforeEach(() => {
   Object.assign(reseau, { mode: "ok", attente: 0, appels: [] });
   store.write("calendar", [], BRAND);
+  // Les tests réutilisent les mêmes identifiants : registre des publications
+  // (V-12) remis à zéro dans ce dossier temporaire, comme le calendrier.
+  fs.rmSync(path.join(runtimeDir, ".registre-publications.jsonl"), { force: true });
 });
 
 test("V-04 (1) : deux demandes manuelles simultanées → une seule publication, la seconde refusée (409)", async () => {
@@ -176,6 +179,7 @@ test("V-04 (7) : arrêt pendant une publication → au redémarrage « à vérif
 test("V-04 (8) : résultat incertain (délai dépassé, réseau coupé, erreur 5xx, réponse illisible) → « à vérifier », aucune relance", async () => {
   for (const mode of ["delai", "reseau", "serveur", "illisible"]) {
     store.write("calendar", [contenu("c1")], BRAND);
+    fs.rmSync(path.join(runtimeDir, ".registre-publications.jsonl"), { force: true }); // même identifiant à chaque tour
     reseau.mode = mode;
     reseau.appels.length = 0;
     await assert.rejects(publisher.publishNow(BRAND, "c1"), (e) => e.incertain === true, mode);
