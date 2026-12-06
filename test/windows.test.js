@@ -141,7 +141,7 @@ test("Windows (verrou NTFS réel) : lecture verrouillée → « verrouillé » (
 function request(port, method, p, body) {
   return new Promise((resolve, reject) => {
     const t0 = Date.now();
-    const req = http.request({ host: "127.0.0.1", port, method, path: p, headers: { "content-type": "application/json", "x-marque": "kora" } }, (res) => {
+    const req = http.request({ host: "127.0.0.1", port, method, path: p, headers: { "x-jurgenita": "1", "content-type": "application/json", "x-marque": "kora" } }, (res) => {
       let d = ""; res.on("data", (c) => (d += c)); res.on("end", () => { let json = null; try { json = JSON.parse(d); } catch { /* */ } resolve({ status: res.statusCode, headers: res.headers, body: json, ms: Date.now() - t0 }); });
     });
     req.on("error", reject);
