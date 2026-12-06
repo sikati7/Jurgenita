@@ -400,9 +400,15 @@ test("A15 : une seule instance par dossier de données ; verrou d'une instance a
 // ---------------------------------------------------------------------------
 // Serveur : démarrage dégradé (A11), seconde instance (A15)
 // ---------------------------------------------------------------------------
+// Arrêt normal explicite, indépendant du système : un canal IPC reçoit
+// « arreter » et appelle process.exit(0), qui exécute le nettoyage du serveur
+// (gestionnaire « exit »). Sous Windows, child.kill() termine le processus
+// sans exécuter ce nettoyage : il ne sert qu'à simuler un arrêt brutal.
+const ARRET_IPC = `data:text/javascript,${encodeURIComponent('process.on("message", (m) => { if (m === "arreter") process.exit(0); });')}`;
 function lancer(runtime, extraEnv = {}) {
-  const proc = spawn(process.execPath, ["server.js"], {
+  const proc = spawn(process.execPath, ["--import", ARRET_IPC, "server.js"], {
     cwd: root,
+    stdio: ["pipe", "pipe", "pipe", "ipc"],
     env: {
       ...process.env, PORT: "0", JURGENITA_DEMO: "1", JURGENITA_RUNTIME_DIR: runtime,
       JURGENITA_SECRETS_DIR: path.join(path.dirname(runtime), "secrets-serveur"), JURGENITA_SECRETS_BACKUP_DIR: path.join(path.dirname(runtime), "sd-serveur"),
@@ -419,6 +425,14 @@ function lancer(runtime, extraEnv = {}) {
   return { proc, pret };
 }
 const arreter = (proc) => new Promise((r) => { if (proc.exitCode !== null) return r(); proc.on("exit", r); proc.kill(); });
+// Arrêt normal demandé par IPC ; résout avec le code de sortie.
+const arreterNormalement = (proc) => new Promise((r) => {
+  if (proc.exitCode !== null) return r(proc.exitCode);
+  proc.on("exit", (code) => r(code));
+  proc.send("arreter");
+});
+// Arrêt brutal (aucun nettoyage, sur tous les systèmes).
+const tuer = (proc) => new Promise((r) => { if (proc.exitCode !== null || proc.signalCode !== null) return r(); proc.on("exit", () => r()); proc.kill("SIGKILL"); });
 
 test("A11 : journal corrompu au démarrage → données indisponibles (503), jamais les données d'origine", async () => {
   const base = fs.mkdtempSync(path.join(tmp, "srv-"));
@@ -460,6 +474,32 @@ test("A15 : un second serveur sur le même dossier de données refuse de démarr
     assert.ok(err, "le second serveur ne doit pas démarrer");
     assert.equal(err.code, 1);
     assert.match(err.sortie, /autre instance/);
+    assert.ok(fs.existsSync(instance.cheminVerrou(rt)), "le verrou de la première instance est intact");
+    assert.equal(await arreterNormalement(a.proc), 0, "arrêt normal");
   } finally { await arreter(a.proc); }
-  assert.ok(!fs.existsSync(instance.cheminVerrou(rt)), "verrou libéré à l'arrêt");
+  assert.ok(!fs.existsSync(instance.cheminVerrou(rt)), "verrou libéré à l'arrêt normal");
+});
+
+test("A15 : verrou laissé par un serveur arrêté brutalement → repris au démarrage suivant", async () => {
+  const base = fs.mkdtempSync(path.join(tmp, "srv-"));
+  const rt = path.join(base, "runtime");
+  const a = lancer(rt);
+  let c;
+  try {
+    await a.pret;
+    await tuer(a.proc);
+    const f = instance.cheminVerrou(rt);
+    assert.ok(fs.existsSync(f), "arrêt brutal : le verrou est resté");
+    assert.equal(JSON.parse(fs.readFileSync(f, "utf8")).pid, a.proc.pid);
+    c = lancer(rt);
+    await c.pret;
+    assert.equal(JSON.parse(fs.readFileSync(f, "utf8")).pid, c.proc.pid, "verrou repris par la nouvelle instance");
+    const d = lancer(rt);
+    const err = await d.pret.then(() => null, (e) => e);
+    assert.ok(err, "une seconde instance active reste refusée");
+    assert.equal(err.code, 1);
+    assert.match(err.sortie, /autre instance/);
+    assert.equal(await arreterNormalement(c.proc), 0);
+    assert.ok(!fs.existsSync(f), "verrou libéré à l'arrêt normal");
+  } finally { await tuer(a.proc); if (c) await arreter(c.proc); }
 });
