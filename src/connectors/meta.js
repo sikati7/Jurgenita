@@ -2,6 +2,7 @@
 // statistiques, publication Instagram/Facebook et performances Meta Ads.
 // `cfg` vient de brands.config(marque).meta.
 import { RESEAUX_META, REF_META, MESSAGE_MAX } from "../entrees.js";
+import { fetchAvecDelai, delai } from "../fetch-delai.js";
 
 const VERSION = () => process.env.META_GRAPH_VERSION || "v23.0";
 
@@ -19,10 +20,14 @@ async function graph(cfg, pathname, params = {}, method = "GET") {
   const search = new URLSearchParams({ ...params, access_token: cfg.token });
   let res;
   try {
-    res = method === "GET" ? await fetch(`${url}?${search}`) : await fetch(url, { method, body: search });
+    // V-15 : délai maximal. Une lecture est courte ; une action (publication,
+    // réponse) a un délai plus long. Délai dépassé = résultat incertain (V-04).
+    res = method === "GET"
+      ? await fetchAvecDelai(`${url}?${search}`, {}, { delaiMs: delai("lecture"), service: "Meta" })
+      : await fetchAvecDelai(url, { method, body: search }, { delaiMs: delai("envoi"), service: "Meta" });
   } catch (err) {
     // Jamais le message brut : il pourrait reprendre l'adresse (jeton compris).
-    throw incertaine(`Meta : aucune réponse (${err?.name || "erreur réseau"})`);
+    throw incertaine(err?.delaiDepasse ? "Meta : délai dépassé, aucune réponse" : `Meta : aucune réponse (${err?.name || "erreur réseau"})`);
   }
   let data;
   try {

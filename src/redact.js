@@ -66,6 +66,13 @@ export function redact(text) {
   return out;
 }
 
+// Chemin d'une requête pour le journal (V-17) : le segment qui porte le jeton
+// du lien de validation client est toujours masqué, que le jeton soit valide
+// ou non (un jeton inconnu, révoqué ou mal recopié reste une donnée sensible).
+export function cheminPourJournal(chemin) {
+  return String(chemin).replace(/^(\/(?:api\/)?validation\/)[^/?#]*/i, `$1${MASK}`);
+}
+
 // Remplace console.log/info/warn/error par des versions qui masquent les secrets,
 // quel que soit le module qui écrit (connecteurs compris).
 let installed = false;

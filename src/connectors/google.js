@@ -5,6 +5,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { nomAvisValide } from "../entrees.js";
+import { writeJsonAtomic } from "../atomic-file.js";
+import { fetchAvecDelai, delai } from "../fetch-delai.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const TOKEN_FILE = path.join(process.env.JURGENITA_SECRETS_DIR || path.join(here, "..", "..", "data", "secrets"), "google-token.json");
@@ -35,7 +37,8 @@ export function authUrl(redirectUri, state) {
 }
 
 async function tokenRequest(params) {
-  const res = await fetch("https://oauth2.googleapis.com/token", {
+  // V-15 : délai maximal.
+  const res = await fetchAvecDelai("https://oauth2.googleapis.com/token", {
     method: "POST",
     headers: { "content-type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({
@@ -43,7 +46,7 @@ async function tokenRequest(params) {
       client_secret: process.env.GOOGLE_CLIENT_SECRET,
       ...params,
     }),
-  });
+  }, { delaiMs: delai("oauth"), service: "Google OAuth" });
   const data = await res.json();
   if (!res.ok) throw new Error(`Google OAuth : ${data.error_description || data.error}`);
   return data;
@@ -52,16 +55,10 @@ async function tokenRequest(params) {
 export async function handleCallback(code, redirectUri) {
   const data = await tokenRequest({ code, redirect_uri: redirectUri, grant_type: "authorization_code" });
   if (!data.refresh_token) throw new Error("Google n'a pas renvoyé de jeton de rafraîchissement. Réessayez.");
-  fs.mkdirSync(path.dirname(TOKEN_FILE), { recursive: true });
-  fs.writeFileSync(TOKEN_FILE, JSON.stringify({ refresh_token: data.refresh_token, scope: data.scope || "" }), { mode: 0o600 });
+  // V-11 : écriture atomique (fichier temporaire, vidage sur le disque,
+  // vérification, remplacement) : jamais de jeton tronqué après un arrêt.
+  writeJsonAtomic(TOKEN_FILE, { refresh_token: data.refresh_token, scope: data.scope || "" }, { mode: 0o600 });
   cached = { access_token: data.access_token, expires_at: Date.now() + (data.expires_in - 60) * 1000 };
-}
-
-// Les comptes connectés avant l'ajout des avis Google doivent se reconnecter.
-export function hasBusinessScope() {
-  if (!connected()) return false;
-  const { scope = "" } = JSON.parse(fs.readFileSync(TOKEN_FILE, "utf8"));
-  return scope.includes("business.manage");
 }
 
 export function disconnect() {
@@ -78,10 +75,12 @@ async function accessToken() {
 }
 
 async function gfetch(url, options = {}) {
-  const res = await fetch(url, {
+  // V-15 : délai maximal ; plus long pour une action (brouillon, réponse à un avis).
+  const envoi = options.method && options.method !== "GET";
+  const res = await fetchAvecDelai(url, {
     ...options,
     headers: { authorization: `Bearer ${await accessToken()}`, "content-type": "application/json", ...options.headers },
-  });
+  }, { delaiMs: delai(envoi ? "envoi" : "lecture"), service: "Google" });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(`Google : ${data.error?.message || res.status}`);
   return data;

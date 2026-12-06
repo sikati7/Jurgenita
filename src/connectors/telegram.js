@@ -1,17 +1,28 @@
 // Connecteur Telegram : envoie le briefing sur le téléphone et permet de
 // parler à Jurgenita depuis Telegram (uniquement depuis votre chat).
+import { randomBytes } from "node:crypto";
+import { fetchAvecDelai, delai } from "../fetch-delai.js";
+import { safeMessage } from "../safe-error.js";
+
 const TOKEN = () => process.env.TELEGRAM_BOT_TOKEN;
 const CHAT = () => process.env.TELEGRAM_CHAT_ID;
 
 export const configured = () => Boolean(TOKEN());
 export const ready = () => Boolean(TOKEN() && CHAT());
 
+// Attente maximale d'une réponse de Telegram pour la lecture des messages reçus
+// (long polling) : au-delà, Telegram répond d'elle-même avec une liste vide.
+const ATTENTE_MESSAGES_S = 30;
+
 async function call(method, params) {
-  const res = await fetch(`https://api.telegram.org/bot${TOKEN()}/${method}`, {
+  // V-15 : délai maximal. Le long polling (getUpdates) attend jusqu'à
+  // ATTENTE_MESSAGES_S secondes par conception : son délai est allongé d'autant.
+  const delaiMs = delai("telegram") + (method === "getUpdates" ? ATTENTE_MESSAGES_S * 1000 : 0);
+  const res = await fetchAvecDelai(`https://api.telegram.org/bot${TOKEN()}/${method}`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(params),
-  });
+  }, { delaiMs, service: "Telegram" });
   const data = await res.json();
   if (!data.ok) throw new Error(`Telegram : ${data.description}`);
   return data.result;
@@ -50,11 +61,12 @@ export function formatBriefing(b) {
 }
 
 // Écoute les messages reçus par le bot (long polling) et les confie à onMessage.
-export async function listen(onMessage) {
+// `signal` (facultatif) arrête l'écoute après le passage en cours.
+export async function listen(onMessage, { signal } = {}) {
   let offset = 0;
-  for (;;) {
+  while (!signal?.aborted) {
     try {
-      const updates = await call("getUpdates", { offset, timeout: 30, allowed_updates: ["message"] });
+      const updates = await call("getUpdates", { offset, timeout: ATTENTE_MESSAGES_S, allowed_updates: ["message"] });
       for (const u of updates) {
         offset = u.update_id + 1;
         const msg = u.message;
@@ -69,12 +81,20 @@ export async function listen(onMessage) {
           await call("sendChatAction", { chat_id: chatId, action: "typing" });
           await send(await onMessage(msg.text.trim()));
         } catch (err) {
-          await send(`Incident : ${err.message}`);
+          // V-17 : jamais l'erreur brute sur Telegram (chemins, détails
+          // internes, données). Message prévu par Jurgenita (err.messageTelegram)
+          // ou message générique avec une référence ; le détail va au journal
+          // (masqué).
+          const ref = randomBytes(4).toString("hex");
+          console.error(`[telegram] réf. ${ref} : ${safeMessage(err)}`);
+          await send(typeof err?.messageTelegram === "string"
+            ? err.messageTelegram
+            : `Incident (réf. ${ref}) : je n'ai pas pu traiter votre demande. Le détail est dans le journal de Jurgenita.`);
         }
       }
     } catch (err) {
-      console.error("[telegram]", err.message);
-      await new Promise((r) => setTimeout(r, 10000));
+      console.error(`[telegram] ${safeMessage(err)}`);
+      if (!signal?.aborted) await new Promise((r) => setTimeout(r, 10000));
     }
   }
 }

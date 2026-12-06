@@ -100,7 +100,8 @@ test("Google : connexion, lecture de la boîte et de l'agenda", async () => {
   assert.match(google.authUrl("http://127.0.0.1:3000/cb", "etat"), /business\.manage.*access_type=offline.*state=etat/);
   await google.handleCallback("code", "http://127.0.0.1:3000/cb");
   assert.equal(google.connected(), true);
-  assert.equal(google.hasBusinessScope(), true);
+  // N-04 : hasBusinessScope (jamais utilisée) a été supprimée ; le scope reste enregistré avec le jeton.
+  assert.match(JSON.parse(fs.readFileSync(path.join(secretsDir, "google-token.json"), "utf8")).scope, /business\.manage/);
 
   const [mail] = await sources.inbox();
   assert.equal(mail.de, "Ana <ana@mail.example>");

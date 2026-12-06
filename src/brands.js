@@ -134,7 +134,9 @@ const reported = new Set();
 // configurer un connecteur, à authentifier quoi que ce soit, ni à réécrire un
 // fichier, et il n'est jamais renvoyé par une réponse.
 const redactionCache = new Map();
-const REDACTED_FIELDS = ["meta_token", "tiktok_token", "linkedin_token"];
+// V-17 : le jeton du lien de validation client donne accès à l'approbation
+// des contenus ; il est masqué dans toutes les sorties comme les autres accès.
+const REDACTED_FIELDS = ["meta_token", "tiktok_token", "linkedin_token", "validation_token"];
 
 // Mis à jour uniquement après une lecture valide : fichier lu (on remplace)
 // ou absent (plus aucune valeur). Un fichier verrouillé ou illisible le laisse tel quel.

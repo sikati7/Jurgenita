@@ -30,6 +30,7 @@ import * as meta from "./connectors/meta.js";
 import { approbationValide, statutApresRetrait } from "./approbation.js";
 import * as store from "./store.js";
 import * as registre from "./registre-publications.js";
+import { redact } from "./redact.js";
 
 // V-12 : pendant une maintenance des données (sauvegarde, réinitialisation,
 // restauration), aucune publication ne démarre et le programmateur est en pause.
@@ -141,13 +142,14 @@ export async function publishNow(brand, id) {
       if (err.incertain) {
         sources.updateCalendarItem(brand, id, {
           statut: A_VERIFIER,
-          erreur: `Résultat incertain (${err.message}) : la publication a peut-être été acceptée. Vérifiez sur ${item.plateforme} avant toute nouvelle tentative.`,
+          // V-17 : message de la plateforme masqué avant d'être enregistré.
+          erreur: `Résultat incertain (${redact(err.message)}) : la publication a peut-être été acceptée. Vérifiez sur ${item.plateforme} avant toute nouvelle tentative.`,
         });
         throw Object.assign(new Error(`${item.plateforme} : résultat incertain, vérifiez la publication sur le réseau social avant de réessayer.`), { incertain: true });
       }
       // Refus clair de la plateforme : rien n'a été publié (le registre le note).
       try { registre.inscrire(store.dossierRuntime(), { marque: brand, id, type: "non_publie", tentative: verrou.tentative, destination: dest }); } catch { /* reste considéré comme peut-être publié : prudent */ }
-      sources.updateCalendarItem(brand, id, { statut: "échec", erreur: err.message, publication: null });
+      sources.updateCalendarItem(brand, id, { statut: "échec", erreur: redact(err.message), publication: null }); // V-17
       throw err;
     }
     try { registre.inscrire(store.dossierRuntime(), { marque: brand, id, type: "publie", post_id: postId, tentative: verrou.tentative, destination: dest }); } catch { /* la tentative est déjà inscrite : le contenu reste considéré comme publié */ }
@@ -286,7 +288,7 @@ export async function tick(notify = async () => {}, now = new Date()) {
         const statut = sources.calendarItem(brand.id, id)?.statut || "échec";
         await notify(statut === A_VERIFIER
           ? `⚠ ${brand.nom} — résultat incertain sur ${item.plateforme} : « ${item.sujet} ». Vérifiez si elle est en ligne avant toute nouvelle tentative.`
-          : `⚠ ${brand.nom} — échec de publication sur ${item.plateforme} : ${err.message}`);
+          : `⚠ ${brand.nom} — échec de publication sur ${item.plateforme} : ${redact(err.message)}`); // V-17
         done.push({ marque: brand.id, id, statut });
       }
     }

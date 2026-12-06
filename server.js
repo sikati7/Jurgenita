@@ -58,6 +58,9 @@ const entrees = await import("./src/entrees.js");
 const google = await import("./src/connectors/google.js");
 const meta = await import("./src/connectors/meta.js");
 const telegram = await import("./src/connectors/telegram.js");
+const { creerReponseTelegram } = await import("./src/telegram-commandes.js");
+const { creerProgrammateur } = await import("./src/programmateur.js");
+const { delai } = await import("./src/fetch-delai.js");
 const secretDir = await import("./src/secret-dir.js");
 const LIVE = !process.env.JURGENITA_DEMO && Boolean(process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN);
 const brain = LIVE ? await import("./src/claude.js") : await import("./src/demo.js");
@@ -342,7 +345,9 @@ async function handleValidation(req, res, url) {
     approbation: body.decision === "approuver" ? approbation.nouvelleApprobation(item, "client") : null,
     commentaire_client: commentaire,
   });
-  await notify(`${body.decision === "approuver" ? "👍" : "✏️"} ${brand.nom} — le client a ${body.decision === "approuver" ? "approuvé" : "demandé des modifications sur"} « ${item.sujet} »${commentaire ? `\n« ${commentaire} »` : ""}`);
+  // V-15 : la notification part sans être attendue. Telegram lent ou bloqué ne
+  // retarde jamais la réponse au client (la décision est déjà enregistrée).
+  void notify(`${body.decision === "approuver" ? "👍" : "✏️"} ${brand.nom} — le client a ${body.decision === "approuver" ? "approuvé" : "demandé des modifications sur"} « ${item.sujet} »${commentaire ? `\n« ${commentaire} »` : ""}`);
   return send(res, 200, { ok: true, statut: updated.statut });
 }
 
@@ -365,7 +370,7 @@ async function handleAuth(req, res, url) {
   else if (!code) message = `Connexion annulée (${url.searchParams.get("error") || "aucun code"}).`;
   else {
     try { await google.handleCallback(code, GOOGLE_REDIRECT); }
-    catch (err) { message = `Échec : ${err.message}`; }
+    catch (err) { message = `Échec : ${redaction.redact(err.message)}`; } // V-17
   }
   res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
   res.end(`<!doctype html><meta charset="utf-8"><title>Jurgenita</title><body style="background:#05080f;color:#e6f1ff;font:16px system-ui;display:grid;place-items:center;height:100vh;margin:0"><div style="text-align:center"><p>${message.replace(/[<>&]/g, "")}</p><p><a style="color:#4fd8ff" href="/">Retour à Jurgenita</a></p></div>`);
@@ -428,7 +433,8 @@ const server = http.createServer(async (req, res) => {
     send(res, 200, await handler(body, brand));
   } catch (err) {
     const pub = publicError(err);
-    if (pub.log) console.error(`[${req.method} ${url.pathname}]${pub.ref ? ` réf. ${pub.ref}` : ""} ${safeForLog(err)}`);
+    // V-17 : le jeton d'un lien de validation n'apparaît jamais dans le journal.
+    if (pub.log) console.error(`[${req.method} ${redaction.cheminPourJournal(url.pathname)}]${pub.ref ? ` réf. ${pub.ref}` : ""} ${safeForLog(err)}`);
     if (!res.headersSent) send(res, pub.status, { erreur: pub.erreur }, pub.retryAfter ? { "retry-after": String(pub.retryAfter) } : {});
   }
 });
@@ -490,25 +496,25 @@ server.listen(PORT, HOST, () => {
 
 // Publication programmée : vérifie chaque minute les contenus approuvés.
 // Un passage ne démarre pas tant que le précédent n'est pas terminé (V-04 ; le
-// verrou de publishNow protège de toute façon chaque contenu).
-let passageEnCours = false;
+// verrou de publishNow protège de toute façon chaque contenu). V-15/N-01 : les
+// appels externes ont un délai maximal, et un passage anormalement long n'est
+// plus attendu au-delà de JURGENITA_DELAI_PASSAGE_MS (voir programmateur.js).
+const programmateur = creerProgrammateur({ passage: () => publisher.tick(notify), delaiMaxMs: delai("passage") });
 if (!process.env.JURGENITA_NO_SCHEDULER) {
   setInterval(() => {
-    if (passageEnCours || store.indisponibilite()) return;
-    passageEnCours = true;
-    publisher.tick(notify).catch((err) => console.error("[publication]", err.message)).finally(() => { passageEnCours = false; });
+    if (store.indisponibilite()) return;
+    programmateur.declencher();
   }, 60_000);
 }
 
 if (telegram.configured()) {
-  telegram.listen(async (text) => {
-    if (/^\/?briefing$/i.test(text)) {
-      await sendTelegramBriefing();
-      return "Voilà pour ce matin, Boss.";
-    }
-    if (text === "/start") return "Jurgenita à votre service. Écrivez « briefing » ou posez-moi une question.";
-    return (await brain.chat({ conversationId: "telegram", message: text }, brands.defaultId())).texte;
-  });
+  // V-17/N-03 : maintenance ou données indisponibles → message contrôlé ;
+  // jamais d'erreur interne brute sur Telegram (voir telegram-commandes.js).
+  telegram.listen(creerReponseTelegram({
+    store,
+    briefing: sendTelegramBriefing,
+    chat: async (text) => (await brain.chat({ conversationId: "telegram", message: text }, brands.defaultId())).texte,
+  }));
 
   // Briefing automatique à l'heure de réveil (heure de Paris).
   setInterval(async () => {

@@ -1,11 +1,14 @@
 // Connecteur TikTok (Display API) : abonnés et performances des dernières vidéos.
 // Nécessite un jeton utilisateur obtenu via une app TikTok for Developers.
+import { fetchAvecDelai, delai } from "../fetch-delai.js";
+
 async function call(token, url, body) {
-  const res = await fetch(url, {
+  // V-15 : délai maximal (lectures seulement).
+  const res = await fetchAvecDelai(url, {
     method: body ? "POST" : "GET",
     headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
     body: body ? JSON.stringify(body) : undefined,
-  });
+  }, { delaiMs: delai("lecture"), service: "TikTok" });
   const data = await res.json();
   if (!res.ok || (data.error?.code && data.error.code !== "ok")) throw new Error(`TikTok : ${data.error?.message || res.status}`);
   return data.data;
