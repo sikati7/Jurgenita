@@ -125,8 +125,53 @@ export async function inbox({ max = 15 } = {}) {
 const b64url = (s) => Buffer.from(s, "utf8").toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 const encodeHeader = (s) => (/^[\x20-\x7e]*$/.test(s) ? s : `=?UTF-8?B?${Buffer.from(s, "utf8").toString("base64")}?=`);
 
+// ---------------------------------------------------------------------------
+// Validation d'un brouillon (V-09) : aucune valeur ne peut ajouter un en-tête
+// (CR/LF), un destinataire (liste, nom affiché) ou changer la structure du
+// message. Toute valeur refusée donne 400, avant tout appel à Gmail. Les
+// messages d'erreur ne recopient jamais la valeur refusée.
+// ---------------------------------------------------------------------------
+const refus = (message) => Object.assign(new Error(message), { status: 400 });
+// Caractères de contrôle (dont CR, LF, tabulation) et séparateurs de ligne Unicode.
+const CONTROLE = /[\x00-\x1f\x7f\u2028\u2029]/;
+// Une seule adresse simple local@domaine : ni nom affiché, ni liste, ni espace.
+const ADRESSE = /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]{1,64}@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$/;
+// Un seul identifiant de message <…>, sans espace, chevron interne ni contrôle.
+const MESSAGE_ID = /^<[^<>\s\x00-\x1f\x7f]{1,996}>$/;
+const FIL = /^[A-Za-z0-9_-]{1,64}$/;
+
+export function validerBrouillon({ to, subject, body, threadId, inReplyTo } = {}) {
+  if (typeof to !== "string" || to.length > 254 || CONTROLE.test(to) || !ADRESSE.test(to)) {
+    throw refus("Destinataire invalide : indiquez une seule adresse email simple (nom@domaine), sans nom affiché, virgule ni retour à la ligne.");
+  }
+  if (subject === undefined || subject === null) subject = "";
+  if (typeof subject !== "string" || subject.length > 998 || CONTROLE.test(subject)) {
+    throw refus("Objet invalide : une seule ligne de texte (998 caractères au plus), sans retour à la ligne ni caractère de contrôle.");
+  }
+  if (typeof body !== "string") throw refus("Texte du brouillon invalide : un texte est attendu.");
+  if (threadId !== undefined && threadId !== null && threadId !== "" && (typeof threadId !== "string" || !FIL.test(threadId))) {
+    throw refus("Identifiant de conversation Gmail invalide.");
+  }
+  if (inReplyTo !== undefined && inReplyTo !== null && inReplyTo !== "" && (typeof inReplyTo !== "string" || inReplyTo.length > 998 || !MESSAGE_ID.test(inReplyTo))) {
+    throw refus("Identifiant du message auquel on répond invalide : un seul identifiant <…> est attendu.");
+  }
+  return { to, subject, body, threadId: threadId || "", inReplyTo: inReplyTo || "" };
+}
+
+// En-têtes autorisés, dans cet ordre exact. Défense en profondeur : chaque
+// ligne doit être en ASCII imprimable et porter le nom attendu.
+const EN_TETES = ["To", "Subject", "MIME-Version", "Content-Type", "Content-Transfer-Encoding", "In-Reply-To", "References"];
+function verifierEnTetes(lignes) {
+  const noms = lignes.map((l) => l.slice(0, l.indexOf(":")));
+  const attendus = EN_TETES.slice(0, lignes.length);
+  if (lignes.some((l) => !/^[\x20-\x7e]+$/.test(l)) || noms.join("\n") !== attendus.join("\n") || (lignes.length !== 5 && lignes.length !== 7)) {
+    throw refus("Brouillon refusé : en-têtes inattendus.");
+  }
+}
+
 // Crée un brouillon dans Gmail (jamais d'envoi).
-export async function createDraft({ to, subject, body, threadId, inReplyTo }) {
+export async function createDraft(brouillon) {
+  const { to, subject, body, threadId, inReplyTo } = validerBrouillon(brouillon);
   const lines = [
     `To: ${to}`,
     `Subject: ${encodeHeader(subject)}`,
@@ -134,7 +179,11 @@ export async function createDraft({ to, subject, body, threadId, inReplyTo }) {
     "Content-Type: text/plain; charset=UTF-8",
     "Content-Transfer-Encoding: 8bit",
   ];
+  // References : construit uniquement à partir de l'identifiant validé.
   if (inReplyTo) lines.push(`In-Reply-To: ${inReplyTo}`, `References: ${inReplyTo}`);
+  verifierEnTetes(lines);
+  // Le corps vient après la ligne vide qui termine les en-têtes : son contenu
+  // n'est jamais lu comme un en-tête.
   const raw = b64url(`${lines.join("\r\n")}\r\n\r\n${body}`);
   return gfetch(`${GMAIL}/drafts`, { method: "POST", body: JSON.stringify({ message: { raw, ...(threadId ? { threadId } : {}) } }) });
 }

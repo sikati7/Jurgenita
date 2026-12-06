@@ -282,6 +282,9 @@ const routes = {
 
   // Divers
   "POST /api/drafts": async (body, brand) => {
+    // V-09 : un brouillon d'email est validé AVANT tout enregistrement, que
+    // Gmail soit connecté ou non (aucun brouillon local d'une entrée refusée).
+    if (body.canal === "email") google.validerBrouillon({ to: body.destinataire, subject: body.objet, body: body.texte, threadId: body.threadId, inReplyTo: body.messageId });
     const draft = store.append("drafts", { ...body, marque: brand, cree: new Date().toISOString() });
     // Si Gmail est connecté, le brouillon d'un mail est aussi créé dans Gmail.
     if (body.canal === "email" && sources.googleState().connecte) {

@@ -6,6 +6,18 @@ const $$ = (sel) => [...document.querySelectorAll(sel)];
 
 // Crée un élément DOM sans jamais interpréter de HTML (les données viennent
 // de mails et de commentaires externes).
+// Adresse de l'expéditeur d'un email reçu (V-09) : le chevron FINAL de
+// l'en-tête From (un nom affiché piégé « <autre@x> » est ignoré) ; sans
+// chevron, la valeur seulement si c'est une adresse unique ; sinon "". Le
+// serveur refuse de toute façon tout destinataire qui n'est pas une adresse simple.
+function adresseExpediteur(de) {
+  if (typeof de !== "string") return "";
+  const chevron = de.match(/<([^<>]+)>\s*$/);
+  if (chevron) return chevron[1].trim();
+  const seule = de.trim();
+  return /^[^\s,;<>"]+@[^\s,;<>"]+$/.test(seule) ? seule : "";
+}
+
 function el(tag, attrs = {}, ...children) {
   const node = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs)) {
@@ -363,7 +375,7 @@ async function selectMail(id) {
   const subject = el("input", { value: `Re: ${m.objet}` });
   const intention = el("input", { placeholder: "Votre intention (ex. accepter mais négocier à 900 €)" });
   const notes = el("p", { class: "muted" }, analysis ? `Jurgenita : ${analysis.recommandation}` : "Lancez le briefing pour l'analyse, ou rédigez directement une réponse.");
-  const address = (m.de.match(/<([^>]+)>/) || [])[1] || m.de;
+  const address = adresseExpediteur(m.de);
 
   async function generate(btn) {
     btn.disabled = true;
