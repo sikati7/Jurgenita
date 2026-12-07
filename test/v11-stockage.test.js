@@ -4,6 +4,7 @@
 import { test, before, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { connecter, cookiePour, lancerServeur } from "./aide-session.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -215,7 +216,7 @@ test("V-11 temporaires orphelins : ni sauvegardés ni restaurés, jamais supprim
 // Écritures concurrentes (serveur réel, dossier temporaire)
 // ---------------------------------------------------------------------------
 function lancer(runtime) {
-  const proc = spawn(process.execPath, ["server.js"], {
+  const proc = lancerServeur(process.execPath, ["server.js"], {
     cwd: root,
     env: {
       ...process.env, PORT: "0", JURGENITA_DEMO: "1", JURGENITA_RUNTIME_DIR: runtime,
@@ -229,7 +230,7 @@ function lancer(runtime) {
     proc.stdout.on("data", (c) => { sortie += c; const m = String(sortie).match(/http:\/\/[\d.]+:(\d+)/); if (m) resolve(`http://127.0.0.1:${m[1]}`); });
     proc.stderr.on("data", (c) => { sortie += c; });
     proc.on("exit", (code) => reject(Object.assign(new Error(`arrêt (code ${code}) : ${sortie}`), { code })));
-  });
+  }).then((b) => connecter(b, path.join(path.dirname(runtime), "secrets-serveur"))); // Lot 2b-1 : vraie session
   return { proc, pret };
 }
 const arreter = (proc) => new Promise((r) => { if (proc.exitCode !== null || proc.signalCode !== null) return r(); proc.on("exit", r); proc.kill(); });
@@ -240,14 +241,14 @@ test("V-11 concurrence : 50 ajouts HTTP simultanés → 50 contenus, identifiant
   const { proc, pret } = lancer(rt);
   try {
     const url = await pret;
-    const avant = (await (await realFetch(`${url}/api/data/calendar?marque=${BRAND}`, { headers: { "x-jurgenita": "1" } })).json()).length;
+    const avant = (await (await realFetch(`${url}/api/data/calendar?marque=${BRAND}`, { headers: { "x-jurgenita": "1", cookie: cookiePour(url) } })).json()).length;
     const reponses = await Promise.all(Array.from({ length: 50 }, (_, i) => realFetch(`${url}/api/calendar?marque=${BRAND}`, {
-      method: "POST", headers: { "x-jurgenita": "1", "content-type": "application/json" }, body: JSON.stringify({ sujet: `Concurrent fictif ${i}`, plateforme: "Facebook", date: "2026-02-01" }),
+      method: "POST", headers: { "x-jurgenita": "1", cookie: cookiePour(url), "content-type": "application/json" }, body: JSON.stringify({ sujet: `Concurrent fictif ${i}`, plateforme: "Facebook", date: "2026-02-01" }),
     })));
     assert.deepEqual(reponses.map((r) => r.status), Array(50).fill(200));
     const crees = await Promise.all(reponses.map((r) => r.json()));
     assert.equal(new Set(crees.map((c) => c.id)).size, 50, "identifiants uniques");
-    const liste = await (await realFetch(`${url}/api/data/calendar?marque=${BRAND}`, { headers: { "x-jurgenita": "1" } })).json();
+    const liste = await (await realFetch(`${url}/api/data/calendar?marque=${BRAND}`, { headers: { "x-jurgenita": "1", cookie: cookiePour(url) } })).json();
     assert.equal(liste.length, avant + 50, "aucun ajout perdu");
     for (let i = 0; i < 50; i++) assert.equal(liste.filter((x) => x.sujet === `Concurrent fictif ${i}`).length, 1);
     const fichier = path.join(rt, "brands", BRAND, "calendar.json");
@@ -255,12 +256,12 @@ test("V-11 concurrence : 50 ajouts HTTP simultanés → 50 contenus, identifiant
     assert.deepEqual(temporaires(path.dirname(fichier)), []);
     // Corruption pendant que le serveur tourne : 409 explicite, sans extrait, rien d'écrasé.
     fs.writeFileSync(fichier, `[{"sujet": "${SECRET}"`);
-    const lecture = await realFetch(`${url}/api/data/calendar?marque=${BRAND}`, { headers: { "x-jurgenita": "1" } });
+    const lecture = await realFetch(`${url}/api/data/calendar?marque=${BRAND}`, { headers: { "x-jurgenita": "1", cookie: cookiePour(url) } });
     assert.equal(lecture.status, 409);
     const corps = await lecture.text();
     assert.match(corps, /corrompu/);
     assert.ok(!corps.includes(SECRET));
-    const ajout = await realFetch(`${url}/api/calendar?marque=${BRAND}`, { method: "POST", headers: { "x-jurgenita": "1", "content-type": "application/json" }, body: "{}" });
+    const ajout = await realFetch(`${url}/api/calendar?marque=${BRAND}`, { method: "POST", headers: { "x-jurgenita": "1", cookie: cookiePour(url), "content-type": "application/json" }, body: "{}" });
     assert.equal(ajout.status, 409);
     assert.equal(fs.readFileSync(fichier, "utf8"), `[{"sujet": "${SECRET}"`);
   } finally { await arreter(proc); }

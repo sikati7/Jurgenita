@@ -10,3 +10,5 @@ data/secret-permissions-backups/
 data/runtime-sauvegardes/
 # Verrou d'instance unique (V-12).
 data/.runtime.instance
+# Marqueur d'installation de l'accès administrateur (Lot 2b-1), à côté de data/secrets.
+data/.secrets.admin-initialise

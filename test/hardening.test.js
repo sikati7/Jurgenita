@@ -4,6 +4,7 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
+import { ouvrirSession, lancerServeur } from "./aide-session.js";
 import http from "node:http";
 import fs from "node:fs";
 import os from "node:os";
@@ -26,9 +27,10 @@ const FAKE_ANTHROPIC = "sk-ant-faux-jeton-pour-les-tests-0123456789";
 let server;
 let port;
 let logs = "";
+let cookie; // Lot 2b-1 : vraie session administrateur, jointe à chaque requête
 
 before(async () => {
-  server = spawn(process.execPath, ["server.js"], {
+  server = lancerServeur(process.execPath, ["server.js"], {
     cwd: root,
     env: {
       ...process.env,
@@ -56,6 +58,7 @@ before(async () => {
     });
     server.on("exit", (code) => reject(new Error(`Le serveur s'est arrêté (code ${code})`)));
   });
+  cookie = await ouvrirSession(`http://127.0.0.1:${port}`, secretsDir);
 });
 
 after(() => {
@@ -68,7 +71,7 @@ after(() => {
 // Requête brute : corps en plusieurs morceaux possible, en-têtes au choix.
 function raw(method, pathname, { headers = {}, body, chunks } = {}) {
   return new Promise((resolve, reject) => {
-    const req = http.request({ host: "127.0.0.1", port, method, path: pathname, headers }, (res) => {
+    const req = http.request({ host: "127.0.0.1", port, method, path: pathname, headers: { cookie, ...headers } }, (res) => {
       let data = "";
       res.on("data", (c) => (data += c));
       res.on("end", () => {
@@ -183,7 +186,8 @@ test("les erreurs prévues gardent un message utile", async () => {
 });
 
 test("aucun secret configuré n'apparaît dans le journal de démarrage ni dans les réponses", async () => {
-  const status = await raw("GET", "/api/status");
+  const status = await raw("GET", "/api/status", { headers: { "x-jurgenita": "1" } });
+  assert.equal(status.status, 200);
   assert.ok(!status.text.includes(FAKE_META) && !status.text.includes(FAKE_ANTHROPIC));
   assert.ok(!logs.includes(FAKE_META) && !logs.includes(FAKE_ANTHROPIC));
 });

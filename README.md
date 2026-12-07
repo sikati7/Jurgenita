@@ -10,7 +10,7 @@ Chaque matin, elle lit vos mails, votre agenda, les réseaux sociaux et les camp
 
 ![Briefing du matin](docs/screenshots/reveil.png)
 
-> **Essayez-la en 30 secondes, sans compte ni clé** : `npm install && npm start`, puis ouvrez http://127.0.0.1:3000.
+> **Essayez-la en 30 secondes, sans compte ni clé** : `npm install && node scripts/admin.mjs initialiser && npm start`, puis ouvrez http://127.0.0.1:3000 et connectez-vous avec le secret du fichier indiqué.
 > Le mode démo met en scène deux clients fictifs : **Resto-Afrik**, un restaurant africain, et **Maison Kora**, une marque de mode éthique.
 
 ---
@@ -112,7 +112,7 @@ flowchart LR
 - **L'humain valide toujours** : aucun mail n'est envoyé, une réponse publique n'est publiée qu'après une confirmation explicite, et un contenu ne part que s'il est **approuvé** (par vous ou par le client).
 - **Lien de validation client** : jeton aléatoire de 144 bits propre à chaque marque. Le client ne voit que les contenus à valider de sa marque, et ne peut que les approuver ou demander une modification.
 - **Accès séparés par marque** : les jetons de chaque client sont gardés dans `data/secrets/brands/` et ne sont jamais renvoyés à l'interface.
-- **Accès local uniquement** : le serveur écoute sur `127.0.0.1`, car il n'a pas d'authentification.
+- **Connexion administrateur obligatoire** (`src/auth.js`, Lot 2b-1) : secret aléatoire de 32 octets dont seule l'empreinte scrypt est enregistrée ; session dans un cookie `HttpOnly` et `SameSite=Strict`, expirée après 12 h d'inactivité et au plus tard après 7 jours. Essais limités par visiteur (retard progressif après 5 erreurs), avec au plus 4 vérifications simultanées et une réserve commune contre les attaques distribuées, sans blocage global : un appareil déjà connecté garde la priorité. Si `admin.json` disparaît, devient illisible ou si le dossier des secrets est supprimé ou vidé, les sessions sont fermées, l'accès est refusé et rien n'est régénéré, même au redémarrage ; même la suppression de `data/` entier ne passe jamais pour une installation neuve (marqueur d'installation toujours hors de `data/`, première installation explicite par `node scripts/admin.mjs initialiser`) ; la récupération passe par `node scripts/admin.mjs nouveau-secret`. Toute route non classée est réservée à l'administrateur. Le serveur écoute toujours en local (`127.0.0.1`) ; l'accès réseau passe uniquement par un point d'écoute séparé, réservé au reverse proxy HTTPS déclaré (adresse IP, port dédié, nom public, `X-Forwarded-Proto: https` unique) : toute autre connexion est coupée avant lecture, et `X-Forwarded-*` n'est jamais lu ni accepté sur le point d'écoute local. Détails : [CONNEXIONS.md](CONNEXIONS.md#10-connexion-administrateur-et-hébergement).
 - **Secrets hors du code** : les clés sont dans `.env`, le jeton Google dans `data/secrets/`, et les deux sont exclus de Git.
 - **Dossier des secrets réservé à votre compte** (`src/secret-dir.js`) : vérifié à chaque démarrage. Sous Linux et macOS, les droits trop larges sont resserrés (dossiers `700`, fichiers `600`) ; sous Windows, l'héritage est coupé et seuls votre compte, SYSTEM et Administrateurs gardent l'accès — autorisations posées sur une poignée qui ne suit ni les liens ni les jonctions, un élément remplacé entre l'inventaire et l'écriture étant refusé. La correction ne fait que **resserrer** : jamais un droit ajouté, jamais un dossier parent ni le `.env` modifiés (le `.env` est seulement vérifié). Les droits d'origine sont sauvegardés avant toute correction dans `data/secret-permissions-backups/` (hors de Git) et restaurables : une sauvegarde n'est jamais écrasée, une sauvegarde altérée est refusée, un dossier de sauvegardes non fiable n'est jamais adopté, et sans sauvegarde rien n'est corrigé. Si un autre compte peut remplacer le dossier par un de ses dossiers parents, ou si la situation est incertaine (règle de refus, groupe aux membres inconnus, lien), rien n'est modifié et un avertissement s'affiche dans **Profil → Connexions**. Un accès refusé par les droits du système est signalé (409) sans être pris pour un verrou : immédiatement sous Linux et macOS ; sous Windows, après les reprises prévues pour les verrous passagers et un diagnostic du refus. Les tests Windows de cette protection ont été exécutés avec un compte administrateur en session élevée ; les comptes standards, de domaine et Entra ID restent à vérifier. Détails : [CONNEXIONS.md](CONNEXIONS.md#9-protection-du-dossier-des-secrets).
 - **Protection contre les requêtes venues d'autres sites** (`src/security.js`) : seuls les noms de site autorisés sont servis (contre le DNS rebinding), les actions doivent venir de Jurgenita elle-même et être envoyées en JSON (contre le CSRF), et Jurgenita refuse de s'afficher dans le cadre d'un autre site (contre le clickjacking). Vérifié par des tests qui rejouent chaque attaque sur chaque action sensible.
@@ -134,8 +134,11 @@ flowchart LR
 git clone https://github.com/sikati7/jurgenita.git
 cd jurgenita
 npm install
+node scripts/admin.mjs initialiser   # une seule fois : secret administrateur (chemin affiché, jamais le secret)
 npm start          # http://127.0.0.1:3000, à ouvrir dans Chrome ou Edge pour la voix
 ```
+
+Jurgenita ne crée jamais d'administrateur au démarrage. Le marqueur d'installation est rangé hors de `data/`, dans le dossier d'état de votre compte : supprimer `data/` ne relance donc jamais une installation neuve (récupération : `node scripts/admin.mjs nouveau-secret`). Détails : [CONNEXIONS.md](CONNEXIONS.md#10-connexion-administrateur-et-hébergement).
 
 > Sous Windows, si PowerShell bloque `npm`, utilisez `npm.cmd install` et `npm.cmd start`.
 

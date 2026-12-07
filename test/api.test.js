@@ -6,6 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { ouvrirSession, lancerServeur } from "./aide-session.js";
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 const runtimeDir = fs.mkdtempSync(path.join(os.tmpdir(), "jurgenita-test-"));
@@ -14,9 +15,10 @@ const secretsDir = fs.mkdtempSync(path.join(os.tmpdir(), "jurgenita-secrets-"));
 const sauvegardesDir = fs.mkdtempSync(path.join(os.tmpdir(), "jurgenita-api-sauvegardes-"));
 let server;
 let base;
+let cookie; // Lot 2b-1 : vraie session administrateur
 
 before(async () => {
-  server = spawn(process.execPath, ["server.js"], {
+  server = lancerServeur(process.execPath, ["server.js"], {
     cwd: root,
     env: {
       ...process.env,
@@ -38,6 +40,7 @@ before(async () => {
     });
     server.on("exit", (code) => reject(new Error(`Le serveur s'est arrêté (code ${code})`)));
   });
+  cookie = await ouvrirSession(base, secretsDir);
 });
 
 after(() => {
@@ -50,7 +53,7 @@ after(() => {
 async function call(pathname, body, method = body === undefined ? "GET" : "POST", brand) {
   const res = await fetch(base + pathname, {
     method,
-    headers: { "x-jurgenita": "1", ...(brand ? { "x-marque": brand } : {}), ...(body === undefined ? {} : { "content-type": "application/json" }) },
+    headers: { "x-jurgenita": "1", cookie, ...(brand ? { "x-marque": brand } : {}), ...(body === undefined ? {} : { "content-type": "application/json" }) },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   return { status: res.status, body: await res.json() };
@@ -123,7 +126,7 @@ test("Telegram et la publication Meta refusent tant qu'ils ne sont pas configur�
 
 test("les données inconnues et les chemins hors de public/ sont refusés", async () => {
   assert.equal((await call("/api/data/secrets")).status, 404);
-  const res = await fetch(`${base}/..%2Fserver.js`);
+  const res = await fetch(`${base}/..%2Fserver.js`, { headers: { cookie } });
   assert.equal(res.status, 404);
   const home = await fetch(`${base}/`);
   assert.match(await home.text(), /J·U·R·G·E·N·I·T·A/);

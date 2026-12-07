@@ -5,6 +5,7 @@
 import { test, before, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { ouvrirSession, lancerServeur } from "./aide-session.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -46,7 +47,7 @@ before(async () => {
   sources = await import("../src/sources.js");
   publisher = await import("../src/publisher.js");
   // Serveur isolé (mode démo, aucun compte connecté) pour les routes réelles.
-  server = spawn(process.execPath, ["server.js"], {
+  server = lancerServeur(process.execPath, ["server.js"], {
     cwd: root,
     env: {
       ...process.env, PORT: "0", JURGENITA_DEMO: "1", JURGENITA_NO_SCHEDULER: "1",
@@ -58,7 +59,9 @@ before(async () => {
     server.stdout.on("data", (c) => { const m = String(c).match(/http:\/\/[\d.]+:(\d+)/); if (m) resolve(`http://127.0.0.1:${m[1]}`); });
     server.on("exit", (code) => reject(new Error(`serveur arrêté (code ${code})`)));
   });
+  cookie = await ouvrirSession(base, path.join(tmp, "secrets-serveur")); // Lot 2b-1 : vraie session
 });
+let cookie;
 
 after(() => {
   server?.kill();
@@ -68,7 +71,7 @@ after(() => {
 
 // Appels vers le serveur de test local uniquement (vrai fetch, 127.0.0.1).
 async function call(p, body, marque = "kora") {
-  const res = await realFetch(base + p, { method: body ? "POST" : "GET", headers: { "x-jurgenita": "1", "x-marque": marque, ...(body ? { "content-type": "application/json" } : {}) }, body: body ? JSON.stringify(body) : undefined });
+  const res = await realFetch(base + p, { method: body ? "POST" : "GET", headers: { "x-jurgenita": "1", cookie, "x-marque": marque, ...(body ? { "content-type": "application/json" } : {}) }, body: body ? JSON.stringify(body) : undefined });
   return { status: res.status, body: await res.json() };
 }
 const item = async (id, marque = "kora") => (await call("/api/data/calendar", undefined, marque)).body.find((x) => x.id === id);

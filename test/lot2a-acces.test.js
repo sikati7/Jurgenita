@@ -5,6 +5,7 @@
 import { test, before, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { ouvrirSession, lancerServeur } from "./aide-session.js";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -154,7 +155,7 @@ globalThis.fetch = async (url, options = {}) => {
 test("V-18 : serveur réel — GET /api/rapport 405, refus 403 sans aucun appel externe, POST légitime accepté", async () => {
   const dossier = fs.mkdtempSync(path.join(tmp, "srv-"));
   const journal = path.join(dossier, "appels.txt");
-  const proc = spawn(process.execPath, ["--import", FAUX_SERVICES, "server.js"], {
+  const proc = lancerServeur(process.execPath, ["--import", FAUX_SERVICES, "server.js"], {
     cwd: root,
     env: {
       ...process.env, PORT: "0", JURGENITA_NO_SCHEDULER: "1", JURGENITA_DEMO: "",
@@ -173,8 +174,9 @@ test("V-18 : serveur réel — GET /api/rapport 405, refus 403 sans aucun appel 
       proc.on("exit", (code) => reject(new Error(`arrêt (code ${code}) : ${sortie}`)));
     });
     const base = `http://127.0.0.1:${port}`;
+    const cookie = await ouvrirSession(base, path.join(dossier, "s")); // Lot 2b-1 : vraie session
     const appel = async (method, chemin, headers = {}, corps) => {
-      const r = await realFetch(base + chemin, { method, headers, body: corps });
+      const r = await realFetch(base + chemin, { method, headers: { cookie, ...headers }, body: corps });
       return { status: r.status, allow: r.headers.get("allow"), texte: await r.text() };
     };
     const JSON_H = { "content-type": "application/json" };
@@ -455,7 +457,7 @@ test("V-20 : invalid_grant → « reconnexion nécessaire », plus aucun rafraî
 // Serveur réel : /auth/google et retour OAuth (aucun échange de code ici).
 test("V-20 : serveur réel — PKCE dans la redirection, erreurs OAuth affichées sans contenu arbitraire, state à usage unique", async () => {
   const dossier = fs.mkdtempSync(path.join(tmp, "srv-oauth-"));
-  const proc = spawn(process.execPath, ["server.js"], {
+  const proc = lancerServeur(process.execPath, ["server.js"], {
     cwd: root,
     env: {
       ...process.env, PORT: "0", JURGENITA_DEMO: "1", JURGENITA_NO_SCHEDULER: "1",
@@ -471,7 +473,9 @@ test("V-20 : serveur réel — PKCE dans la redirection, erreurs OAuth affichée
       proc.on("exit", (code) => reject(new Error(`arrêt (code ${code}) : ${sortie}`)));
     });
     const base = `http://127.0.0.1:${port}`;
-    const debut = await realFetch(`${base}/auth/google`, { redirect: "manual" });
+    // Lot 2b-1 : le lancement est réservé à l'administrateur (le retour, lui, vient de Google sans cookie).
+    const cookie = await ouvrirSession(base, path.join(dossier, "s"));
+    const debut = await realFetch(`${base}/auth/google`, { redirect: "manual", headers: { cookie } });
     assert.equal(debut.status, 302);
     const adresse = new URL(debut.headers.get("location"));
     assert.equal(adresse.hostname, "accounts.google.com");

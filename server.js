@@ -1,5 +1,6 @@
 // Serveur Jurgenita : sert l'interface (public/), l'API JSON et les connecteurs.
 import http from "node:http";
+import net from "node:net";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -8,6 +9,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import * as redaction from "./src/redact.js";
 import { createStateStore } from "./src/oauth-states.js";
 import { safeForLog } from "./src/safe-error.js";
+import * as reseau from "./src/reseau.js";
 
 // Les journaux masquent les secrets dès le démarrage, quel que soit le module qui écrit.
 redaction.installConsoleRedaction();
@@ -28,6 +30,20 @@ process.on("unhandledRejection", fatal("promesse rejetée non rattrapée"));
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 if (fs.existsSync(path.join(here, ".env"))) process.loadEnvFile(path.join(here, ".env"));
+
+// Lot 2b-1 (D2/D8) : le point d'écoute principal reste local ; l'accès réseau
+// passe uniquement par le point d'écoute séparé du reverse proxy HTTPS
+// (src/reseau.js). Configuration incohérente → démarrage refusé, avant toute
+// autre action (aucune exception HTTP sans TLS).
+const HOST = process.env.HOST || "127.0.0.1";
+const confReseau = reseau.lireConfiguration();
+{
+  const refus = reseau.verifierExposition(HOST, confReseau);
+  if (refus) {
+    fs.writeSync(2, `\n  ✗ ${refus}\n\n`);
+    process.exit(1);
+  }
+}
 
 const SECRET_ENV = [
   "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "GOOGLE_CLIENT_SECRET", "META_ACCESS_TOKEN",
@@ -62,6 +78,8 @@ const { creerReponseTelegram } = await import("./src/telegram-commandes.js");
 const { creerProgrammateur } = await import("./src/programmateur.js");
 const { delai } = await import("./src/fetch-delai.js");
 const secretDir = await import("./src/secret-dir.js");
+const auth = await import("./src/auth.js");
+const acces = await import("./src/routes-acces.js");
 const LIVE = !process.env.JURGENITA_DEMO && Boolean(process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN);
 const brain = LIVE ? await import("./src/claude.js") : await import("./src/demo.js");
 // Jetons des marques : dernières valeurs valides connues, pour qu'ils restent
@@ -69,8 +87,6 @@ const brain = LIVE ? await import("./src/claude.js") : await import("./src/demo.
 redaction.addSecretSource(() => brands.secretsForRedaction());
 
 const PORT = Number(process.env.PORT || 3000);
-// Pas d'authentification : on n'écoute que sur la machine locale par défaut.
-const HOST = process.env.HOST || "127.0.0.1";
 const GOOGLE_REDIRECT = `http://127.0.0.1:${PORT}/auth/google/callback`;
 const PUBLIC_DIR = path.join(here, "public");
 const GLOBAL_DATA = { inbox: () => sources.inbox(), agenda: () => sources.agenda(), drafts: () => store.read("drafts") };
@@ -195,6 +211,7 @@ async function buildReport(brand) {
 const VALIDATION_VISIBLE = ["en validation", "modifs demandées", "approuvé", "publié"];
 
 const routes = {
+  // Version complète réservée à l'administrateur (version publique minimale : voir le serveur).
   "GET /api/status": (body, brand) => ({
     mode: LIVE ? "live" : "demo",
     modele: LIVE ? brain.MODEL : null,
@@ -402,27 +419,137 @@ function brandOf(req, url) {
   return brands.get(String(id)).id;
 }
 
-// Noms de site acceptés, fixés au démarrage d'après le port réel.
-let allowedHosts = new Set();
+// ---------------------------------------------------------------------------
+// Authentification de l'administrateur (Lot 2b-1, V-01/V-16)
+// ---------------------------------------------------------------------------
+const suiviGeneration = auth.creerSuiviGeneration();
+const sessions = auth.creerSessions({ generationCourante: suiviGeneration });
+const limiteur = auth.creerLimiteur();
 
-const server = http.createServer(async (req, res) => {
+// Cookie de la requête : nom __Host- (Secure) uniquement pour une requête
+// arrivée en HTTPS par le reverse proxy déclaré.
+function sessionDe(req, admission) {
+  return { https: admission.https, client: admission.client, id: auth.lireCookie(req.headers.cookie, admission.https ? auth.NOM_COOKIE_HTTPS : auth.NOM_COOKIE) };
+}
+
+// Échecs de connexion dans le journal : au plus 10 lignes par minute, le reste
+// est compté (une attaque ne remplit pas le disque). Jamais le secret proposé.
+let journalEchecs = { debut: 0, lignes: 0, masques: 0 };
+function journaliserEchec(client) {
+  const t = Date.now();
+  if (t - journalEchecs.debut >= 60_000) {
+    if (journalEchecs.masques) console.warn(`[connexion] ${journalEchecs.masques} autre(s) échec(s) non détaillé(s) dans la minute précédente`);
+    journalEchecs = { debut: t, lignes: 0, masques: 0 };
+  }
+  if (journalEchecs.lignes < 10) { journalEchecs.lignes++; console.warn(`[connexion] échec (client ${client})`); } else journalEchecs.masques++;
+}
+
+const REFUS_AUTH = "Connexion requise.";
+const REFUS_SECRET = "Secret incorrect.";
+
+async function connexion(req, res, session) {
+  const client = session.client;
+  const trop = (r) => send(res, 429, { erreur: "Trop de tentatives de connexion. Réessayez plus tard." }, { "retry-after": String(r.retryAfter) });
+  // Limitation AVANT toute lecture ou vérification du secret.
+  const controle = limiteur.verifier(client);
+  if (!controle.ok) return trop(controle);
+  const body = await readBody(req, 4096);
+  const cles = Object.keys(body);
+  if (cles.length !== 1 || cles[0] !== "secret" || typeof body.secret !== "string" || !body.secret.trim() || body.secret.length > 256) {
+    return send(res, 400, { erreur: "Requête de connexion invalide." });
+  }
+  // Place pour la vérification (scrypt : 32 Mo par calcul), prise une fois le corps reçu :
+  // un envoi volontairement lent ne bloque pas les autres connexions.
+  const entree = limiteur.entrer(client);
+  if (!entree.ok) return trop(entree);
+  try {
+    let admin = null;
+    try { admin = auth.lireAdmin(); } catch (err) { console.error(`[connexion] ${safeForLog(err)}`); }
+    if (!admin) console.error("[connexion] secret administrateur absent ou invalide : connexion impossible. Récupération : node scripts/admin.mjs nouveau-secret");
+    if (!admin) return send(res, 503, { erreur: "Connexion momentanément impossible. Le détail est dans le journal de Jurgenita." });
+    if (!(await auth.verifierSecret(body.secret, admin))) {
+      limiteur.echec(client);
+      journaliserEchec(client);
+      return send(res, 401, { erreur: REFUS_SECRET });
+    }
+    limiteur.succes(client);
+    // Fixation de session : toujours un identifiant neuf ; l'ancien (s'il y en a un) est invalidé.
+    if (session.id) sessions.supprimer(session.id);
+    const id = sessions.creer();
+    if (!id) return send(res, 503, { erreur: "Connexion momentanément impossible. Le détail est dans le journal de Jurgenita." });
+    // D1 : le fichier du premier accès a servi : il est supprimé.
+    if (auth.supprimerPremierAcces()) console.log("  ✓ Premier accès terminé : le fichier du secret initial a été supprimé.");
+    return send(res, 200, { authentifie: true }, { "set-cookie": auth.cookieSession(id, { https: session.https }), "cache-control": "no-store" });
+  } finally {
+    entree.liberer();
+  }
+}
+
+function deconnexion(res, session) {
+  if (session.id) sessions.supprimer(session.id);
+  return send(res, 200, { ok: true }, { "set-cookie": auth.cookieEffacement({ https: session.https }), "cache-control": "no-store" });
+}
+
+// Accès refusé faute de session : JSON pour l'API, page de connexion pour une navigation.
+function refuserSansSession(req, res, url) {
+  if (!url.pathname.startsWith("/api/") && (req.method === "GET" || req.method === "HEAD")) {
+    res.writeHead(302, { location: "/connexion.html", "cache-control": "no-store" }).end();
+    return;
+  }
+  return send(res, 401, { erreur: REFUS_AUTH });
+}
+
+// Noms de site acceptés par point d'écoute : noms locaux (port réel) pour le
+// point d'écoute local ; nom public (et noms non locaux déclarés) pour celui
+// du reverse proxy. Fixés au démarrage.
+const nomsAutorises = { [reseau.LOCAL]: new Set(), [reseau.PROXY]: reseau.nomsProxy(confReseau) };
+
+// Même traitement pour les deux points d'écoute ; seule l'admission (étape 2)
+// et la liste des noms (étape 3) dépendent du point d'écoute.
+const traiter = (ecoute) => async (req, res) => {
+  // 1. En-têtes de sécurité.
   for (const [name, value] of Object.entries(security.SECURITY_HEADERS)) res.setHeader(name, value);
-  const refused = security.check(req, allowedHosts);
+  // 2. Provenance réseau : point d'écoute local (cette machine, noms locaux,
+  //    aucun en-tête de proxy) ou point d'écoute du reverse proxy déclaré (en
+  //    HTTPS, seul à pouvoir transmettre X-Forwarded-*). Tout le reste est refusé.
+  const admission = reseau.admettre(req, confReseau, ecoute);
+  if (!admission.ok) return send(res, 403, { erreur: admission.erreur });
+  // 3. Nom de site, provenance (CSRF), format des actions.
+  const refused = security.check(req, nomsAutorises[ecoute]);
   if (refused) return send(res, refused.status, { erreur: refused.erreur });
 
   const url = new URL(req.url, "http://x");
   try {
-    // V-12 : données indisponibles (reprise impossible, état incohérent) →
-    // seul l'état est servi, jamais de données d'origine à la place.
+    // 4. Classement de la route (administrateur par défaut).
+    const classe = acces.classer(req.method, url.pathname);
+    // 5-6. Limitation (dans connexion) puis authentification.
+    const session = sessionDe(req, admission);
+    const estAdmin = sessions.valider(session.id);
+    const route = `${req.method} ${url.pathname}`;
+    // Connexion, déconnexion, état de session : sans effet sur les données, permis
+    // pendant une maintenance ou une indisponibilité.
+    if (route === "POST /api/connexion") return await connexion(req, res, session);
+    if (route === "POST /api/deconnexion") return deconnexion(res, session);
+    if (route === "GET /api/session") return send(res, 200, { authentifie: estAdmin }, { "cache-control": "no-store" });
+    if (classe === acces.ADMIN && !estAdmin) return refuserSansSession(req, res, url);
+
+    // 7. Gardes V-12.
+    // Données indisponibles (reprise impossible, état incohérent) → seul l'état est
+    // servi, jamais de données d'origine à la place. Le motif (chemins, détails)
+    // n'est donné qu'à l'administrateur.
     if (store.indisponibilite() && (url.pathname.startsWith("/api/") || url.pathname.startsWith("/auth/"))) {
-      if (req.method === "GET" && url.pathname === "/api/status") return send(res, 200, { mode: LIVE ? "live" : "demo", indisponible: store.indisponibilite() });
-      return send(res, 503, { erreur: `Données indisponibles : ${store.indisponibilite()}` }, { "retry-after": "60" });
+      if (route === "GET /api/status") return send(res, 200, estAdmin ? { mode: LIVE ? "live" : "demo", indisponible: store.indisponibilite() } : { disponible: false });
+      return send(res, 503, { erreur: estAdmin ? `Données indisponibles : ${store.indisponibilite()}` : "Service momentanément indisponible." }, { "retry-after": "60" });
     }
-    // V-12 : pendant une maintenance, toute demande qui modifie est refusée
-    // AVANT le moindre effet (suppression de marque, accès, appels externes…).
+    // Pendant une maintenance, toute demande qui modifie est refusée AVANT le
+    // moindre effet (suppression de marque, accès, appels externes…).
     if (store.enMaintenance() && req.method !== "GET" && !url.pathname.startsWith("/api/maintenance/")) {
       return send(res, 409, { erreur: "Maintenance des données en cours (sauvegarde, réinitialisation ou restauration) : rien n'a été modifié. Réessayez dans un instant." });
     }
+    // D4 : état public minimal (disponibilité seule) sans session.
+    if (route === "GET /api/status" && !estAdmin) return send(res, 200, { disponible: true });
+
+    // 8-9. Corps de la requête, puis traitement.
     if (url.pathname.startsWith("/auth/google")) return await handleAuth(req, res, url);
     if (url.pathname.startsWith("/api/validation/")) return await handleValidation(req, res, url);
     if (url.pathname.startsWith("/validation/")) return serveFile(res, path.join(PUBLIC_DIR, "validation.html"));
@@ -439,7 +566,7 @@ const server = http.createServer(async (req, res) => {
       if (name === "brands") return send(res, 200, brands.list());
       throw fail(404, "Données inconnues");
     }
-    const handler = routes[`${req.method} ${url.pathname}`];
+    const handler = routes[route];
     if (!handler) {
       // Chemin connu, mauvaise méthode (ex. GET /api/rapport) → 405, sans rien exécuter.
       const permises = Object.keys(routes).filter((k) => k.endsWith(` ${url.pathname}`)).map((k) => k.split(" ")[0]);
@@ -454,13 +581,32 @@ const server = http.createServer(async (req, res) => {
     if (pub.log) console.error(`[${req.method} ${redaction.cheminPourJournal(url.pathname)}]${pub.ref ? ` réf. ${pub.ref}` : ""} ${safeForLog(err)}`);
     if (!res.headersSent) send(res, pub.status, { erreur: pub.erreur }, pub.retryAfter ? { "retry-after": String(pub.retryAfter) } : {});
   }
-});
+};
+
+const server = http.createServer(traiter(reseau.LOCAL));
+const serveurProxy = confReseau.proxyPort === null ? null : http.createServer(traiter(reseau.PROXY));
 
 // Protection du dossier des secrets (2b.4) : vérifiée, et corrigée par
 // resserrement si c'est sûr, AVANT d'accepter la moindre requête. Ne bloque
 // jamais le démarrage : une situation dangereuse ou incertaine donne un
 // avertissement persistant (journal, Profil → Connexions).
 await secretDir.ensureSecretsDir();
+
+// Lot 2b-1 (D1) : secret administrateur. Le serveur ne crée JAMAIS
+// d'administrateur (première installation : node scripts/admin.mjs initialiser).
+// admin.json absent, marqueur d'installation (hors de data/) absent, illisible,
+// corrompu ou d'une autre installation → démarrage refusé, rien n'est créé ni
+// remplacé. Installation antérieure au marqueur → marqueur établi d'abord.
+let premierAcces = null;
+try {
+  const init = await auth.initialiserAdmin();
+  premierAcces = init.premierAcces;
+  for (const a of init.avertissements) console.warn(`  ⚠ ${a}`);
+} catch (err) {
+  const detail = err instanceof auth.ConfigurationAdminError ? err.message : `${safeForLog(err)}. Récupération : node scripts/admin.mjs nouveau-secret.`;
+  fs.writeSync(2, `\n  ✗ Authentification administrateur : ${detail}\n    Jurgenita arrêtée.\n\n`);
+  process.exit(1);
+}
 
 // V-12 : une sauvegarde, réinitialisation ou restauration interrompue par un
 // arrêt est terminée ou annulée (sans rien supprimer) AVANT toute requête ;
@@ -482,8 +628,37 @@ for (const r of store.indisponibilite() ? [] : publisher.recupererPublicationsIn
   console.warn(`  ⚠ ${r.nom} — publication interrompue sur ${r.plateforme} (« ${r.sujet} ») : vérifiez si elle est en ligne avant toute nouvelle tentative (Calendrier).`);
 }
 
+// Connexion non autorisée sur un point d'écoute : coupée dès son ouverture,
+// avant toute lecture (local : cette machine seulement ; proxy : adresses
+// déclarées seulement).
+server.on("connection", (socket) => {
+  if (!reseau.connexionAdmise(socket.remoteAddress, confReseau, reseau.LOCAL)) socket.destroy();
+});
+serveurProxy?.on("connection", (socket) => {
+  if (!reseau.connexionAdmise(socket.remoteAddress, confReseau, reseau.PROXY)) socket.destroy();
+});
+
+// Point d'écoute du reverse proxy ouvert AVANT le point d'écoute local : son
+// adresse réelle est affichée avec les autres informations de démarrage.
+if (serveurProxy) {
+  serveurProxy.on("error", (err) => {
+    fs.writeSync(2, `\n  ✗ Point d'écoute du reverse proxy (${confReseau.proxyHote}:${confReseau.proxyPort}) : ${safeForLog(err)} (Jurgenita arrêtée).\n\n`);
+    process.exit(1);
+  });
+  await new Promise((resolve) => serveurProxy.listen(confReseau.proxyPort, confReseau.proxyHote, resolve));
+}
+const hoteUrl = (h) => (net.isIP(h) === 6 ? `[${h}]` : h);
+
 server.listen(PORT, HOST, () => {
-  allowedHosts = security.allowedHosts(server.address().port);
+  for (const nom of security.allowedHosts(server.address().port, "")) nomsAutorises[reseau.LOCAL].add(nom);
+  if (serveurProxy) {
+    console.log(`\n    Adresse publique : ${confReseau.urlPublique} (reverse proxy de confiance : ${[...confReseau.proxys].join(", ")})`);
+    console.log(`    Point d'écoute du reverse proxy : ${hoteUrl(confReseau.proxyHote)}:${serveurProxy.address().port} (réservé au reverse proxy)`);
+  }
+  if (premierAcces) {
+    console.log(`\n  🔑 Premier accès : le secret administrateur est dans ${secretDir.afficher(premierAcces)} (lisible par vous seul).`);
+    console.log("     Il sera supprimé après la première connexion réussie.");
+  }
   if (store.indisponibilite()) {
     console.log(`\n  ◉ JURGENITA — http://${HOST}:${server.address().port}`);
     console.error(`  ✗ DONNÉES INDISPONIBLES : ${store.indisponibilite()}\n`);
@@ -509,10 +684,7 @@ server.listen(PORT, HOST, () => {
   const protection = secretDir.dernierRapport();
   for (const ligne of secretDir.lignesJournal(protection)) (protection?.niveau === "sur" ? console.log : console.warn)(ligne);
   if (protection) console.log("");
-  if (!security.isLoopback(HOST)) {
-    console.warn("  ⚠ Jurgenita est ouverte au réseau (HOST) alors qu'elle n'a pas encore de connexion par mot de passe.");
-    console.warn("    Toute personne qui atteint cette adresse peut lire vos données et agir. Ajoutez son nom à JURGENITA_ALLOWED_HOSTS seulement sur un réseau de confiance.\n");
-  }
+
 });
 
 // Publication programmée : vérifie chaque minute les contenus approuvés.

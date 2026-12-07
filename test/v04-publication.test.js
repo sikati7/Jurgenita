@@ -5,6 +5,7 @@
 import { test, before, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { ouvrirSession, lancerServeur } from "./aide-session.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -248,7 +249,7 @@ test("V-04 (HTTP) : redémarrage avec une publication interrompue, route manuell
     contenu("interrompu", "Facebook", { statut: "publication en cours", publication: { destination: "facebook:page-fictive", tentative: "t1", debut: "2026-01-01T10:00:00.000Z" } }),
     contenu("publie", "Facebook", { statut: "publié", post_id: "fb_ancien" }),
   ]));
-  const server = spawn(process.execPath, ["server.js"], {
+  const server = lancerServeur(process.execPath, ["server.js"], {
     cwd: root,
     env: {
       ...process.env, PORT: "0", JURGENITA_DEMO: "1", JURGENITA_NO_SCHEDULER: "1",
@@ -263,9 +264,10 @@ test("V-04 (HTTP) : redémarrage avec une publication interrompue, route manuell
       server.stderr.on("data", (c) => { sortie += c; });
       server.on("exit", (code) => reject(new Error(`serveur arrêté (code ${code})`)));
     });
+    const cookie = await ouvrirSession(base, path.join(tmp, "secrets-serveur")); // Lot 2b-1 : vraie session
     const call = async (p, body) => {
       // Vrai fetch, uniquement vers le serveur de test local (127.0.0.1).
-      const res = await realFetch(base + p, { method: body ? "POST" : "GET", headers: { "x-jurgenita": "1", "x-marque": BRAND, ...(body ? { "content-type": "application/json" } : {}) }, body: body ? JSON.stringify(body) : undefined });
+      const res = await realFetch(base + p, { method: body ? "POST" : "GET", headers: { "x-jurgenita": "1", cookie, "x-marque": BRAND, ...(body ? { "content-type": "application/json" } : {}) }, body: body ? JSON.stringify(body) : undefined });
       return { status: res.status, body: await res.json() };
     };
     const cal = (await call("/api/data/calendar")).body;

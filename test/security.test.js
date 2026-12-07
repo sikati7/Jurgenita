@@ -3,6 +3,7 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { ouvrirSession, lancerServeur } from "./aide-session.js";
 import http from "node:http";
 import fs from "node:fs";
 import os from "node:os";
@@ -17,9 +18,12 @@ const sauvegardesDir = fs.mkdtempSync(path.join(os.tmpdir(), "jurgenita-secu-sau
 const EVIL = "https://site-malveillant.example";
 let server;
 let port;
+// Lot 2b-1 : vraie session administrateur, jointe à chaque requête (y compris
+// aux attaques : les protections CSRF tiennent même quand la victime est connectée).
+let cookie;
 
 before(async () => {
-  server = spawn(process.execPath, ["server.js"], {
+  server = lancerServeur(process.execPath, ["server.js"], {
     cwd: root,
     env: {
       ...process.env,
@@ -41,6 +45,7 @@ before(async () => {
     });
     server.on("exit", (code) => reject(new Error(`Le serveur s'est arrêté (code ${code})`)));
   });
+  cookie = await ouvrirSession(`http://127.0.0.1:${port}`, secretsDir);
 });
 
 after(() => {
@@ -55,7 +60,7 @@ after(() => {
 function raw(method, pathname, { headers = {}, body } = {}) {
   return new Promise((resolve, reject) => {
     // host: null envoie une requête sans en-tête Host du tout.
-    const all = { host: `127.0.0.1:${port}`, ...headers };
+    const all = { host: `127.0.0.1:${port}`, cookie, ...headers };
     const setHost = all.host !== null;
     if (!setHost) delete all.host;
     const req = http.request({ host: "127.0.0.1", port, method, path: pathname, headers: all, setHost }, (res) => {

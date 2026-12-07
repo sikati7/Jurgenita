@@ -7,6 +7,8 @@ Il y a deux sortes de connexions :
 
 L'onglet **Profil → Connexions** indique ce qui est branché pour la marque active.
 
+**Avant tout** : Jurgenita demande une connexion administrateur. Au premier démarrage, le secret se trouve dans un fichier dont la console affiche le chemin (voir [la section 10](#10-connexion-administrateur-et-hébergement)).
+
 > Ces clés donnent accès à vos comptes : ne les envoyez à personne et ne les mettez jamais sur GitHub (le `.env` est déjà exclu).
 
 ---
@@ -153,7 +155,7 @@ Jurgenita lit les abonnés et les vues des 10 dernières vidéos.
 
 Dans **Calendrier**, le bouton **Lien de validation pour le client** copie un lien secret propre à la marque. Le client y voit les contenus « en validation » et peut les **valider** ou **demander une modification**, avec un commentaire. Vous êtes prévenu sur Telegram.
 
-**Important** : Jurgenita tourne sur votre ordinateur, donc ce lien ne fonctionne pour le client qu'une fois Jurgenita **hébergée en ligne**. En attendant, vous pouvez l'ouvrir vous-même pour montrer l'écran au client.
+**Important** : Jurgenita tourne sur votre ordinateur, donc ce lien ne fonctionne pour le client qu'une fois Jurgenita **hébergée en ligne, en HTTPS** (voir [la section 10](#10-connexion-administrateur-et-hébergement)). En attendant, vous pouvez l'ouvrir vous-même pour montrer l'écran au client. Le lien client ne demande pas de connexion : il ne donne accès qu'aux contenus à valider de sa marque.
 
 ---
 
@@ -228,3 +230,182 @@ node scripts/restaurer-droits-secrets.mjs data/secret-permissions-backups/<fichi
 **Disques particuliers** : sur un disque réseau, FAT ou exFAT (clé USB, par exemple), les droits ne peuvent pas être garantis. Jurgenita le signale sans rien corriger. Sous WSL, un projet placé sur `/mnt/c` ne garde pas les droits Linux : placez-le dans le système de fichiers Linux (`~/…`).
 
 **Ce qui a été vérifié sous Windows** : les tests Windows (vraies autorisations NTFS) ont été exécutés sur les machines Windows de l'intégration continue GitHub, avec un **compte administrateur, en session élevée**. Restent à vérifier : les **comptes standards** (avec le contrôle de compte d'utilisateur), les **comptes de domaine** et les **comptes Entra ID** (anciennement Azure AD). Sur ces comptes, la protection peut se comporter différemment, par exemple pour la prise de possession ou les groupes du jeton. En cas de doute, lancez d'abord Jurgenita en mode vérification.
+
+---
+
+## 10. Connexion administrateur et hébergement
+
+Toute l'interface et toute l'API (données, publication, accès des marques, Google, Telegram, maintenance…) exigent une **session administrateur**. Restent accessibles sans connexion : la page de connexion, les fichiers de l'interface (sans aucune donnée), l'espace de validation du client (avec son lien secret) et un état minimal (`/api/status` indique seulement si Jurgenita est disponible).
+
+### Première installation (explicite)
+
+Jurgenita ne crée **jamais** d'administrateur au démarrage : elle ne peut pas distinguer une installation neuve d'une installation dont les fichiers ont disparu. La première installation se fait donc par une commande locale, une seule fois :
+
+```
+node scripts/admin.mjs initialiser
+```
+
+1. La commande crée un **secret administrateur** aléatoire et l'écrit dans `data/secrets/admin-premier-acces.txt`, un fichier lisible par votre seul compte. Elle affiche **seulement le chemin** de ce fichier, jamais le secret. Elle pose aussi le **marqueur d'installation** (voir plus bas).
+2. Lancez Jurgenita (`npm start`) et ouvrez-la : la page de connexion s'affiche. Copiez le contenu du fichier dans le champ **Secret administrateur**.
+3. Après la première connexion réussie, le fichier est **supprimé**. Gardez le secret dans un gestionnaire de mots de passe.
+
+`initialiser` refuse et ne modifie rien dès qu'une installation existe ou a laissé une trace (`admin.json`, même abîmé, fichier du premier accès, marqueur d'installation, anciens marqueurs). Sur une installation déjà initialisée et cohérente, elle l'indique et s'arrête (code de sortie 3). Sans secret administrateur, `npm start` refuse de démarrer et indique la commande à lancer.
+
+Jurgenita n'enregistre que l'**empreinte** du secret (scrypt, avec un sel aléatoire), dans `data/secrets/admin.json`. Le secret lui-même n'est jamais écrit ailleurs, ni affiché, ni journalisé. Si `admin.json` existe, Jurgenita ne le régénère et ne l'écrase jamais. S'il est abîmé, elle refuse de démarrer, le laisse tel quel et indique la commande à lancer.
+
+**Si `admin.json` disparaît ou devient illisible** (fichier supprimé, dossier des secrets supprimé ou vidé, `data/` supprimé, contenu abîmé ou incohérent) :
+
+- pendant que Jurgenita tourne : le fichier est relu à chaque requête administrateur. Dès la première requête qui constate le problème, **toutes** les sessions sont fermées, les pages et l'API administrateur sont refusées et aucune connexion n'est possible (réponse « Connexion momentanément impossible », le détail est dans le journal). Remettre ensuite le fichier ne rouvre pas les sessions fermées ;
+- au redémarrage, et à chaque redémarrage suivant : Jurgenita **refuse de démarrer** et ne crée **aucun** nouveau secret ; `initialiser` refuse aussi ;
+- la seule récupération est la commande locale `node scripts/admin.mjs nouveau-secret` (voir plus bas).
+
+#### Marqueur d'installation (toujours hors de `data/`)
+
+Le marqueur est un petit fichier JSON, **sans aucun secret**, qui contient l'identifiant de l'installation (le même que dans `admin.json`) et le chemin du dossier des secrets. Il est **toujours** placé hors de `data/`, même quand `data/` est inscriptible, pour survivre à la suppression de `admin.json`, du dossier des secrets ou de `data/` entier.
+
+| Système | Emplacement par défaut |
+|---|---|
+| Linux | `$XDG_STATE_HOME/jurgenita/` si la variable est définie, sinon `~/.local/state/jurgenita/` |
+| macOS | `~/Library/Application Support/Jurgenita/` |
+| Windows | `%LOCALAPPDATA%\Jurgenita\` |
+
+Le fichier s'appelle `installation-<empreinte du chemin des secrets>.json` : deux installations avec des dossiers de secrets différents ont chacune le leur. Le dossier est créé en 700 et le fichier en 600 (hors Windows, où les droits du profil utilisateur s'appliquent).
+
+- **`JURGENITA_MARQUEUR_ADMIN`** (facultatif) : chemin complet du fichier marqueur, par exemple `/var/lib/jurgenita/installation.json`. Il doit rester indépendant de `data/` : un chemin dans `data/`, dans le dossier des secrets, dans le dossier d'exécution ou dans les sauvegardes de droits est **refusé** au démarrage.
+- Sans emplacement possible (aucun dossier personnel et aucune variable) : démarrage refusé, avec la variable à définir.
+
+Règles au démarrage :
+
+| Situation | Résultat |
+|---|---|
+| `admin.json` et marqueur valides, même installation | démarrage |
+| `admin.json` absent, marqueur (ou ancien marqueur) présent | refus : « a disparu… », récupération par `nouveau-secret` |
+| `admin.json` absent, aucune trace | refus : première installation par `initialiser`, ou récupération par `nouveau-secret` |
+| `admin.json` lié à une installation, marqueur absent | refus (marqueur supprimé ou historique incertain) |
+| marqueur illisible (droits, chemin impossible) | refus |
+| marqueur abîmé, vide, d'un autre format, remplacé par un dossier ou un lien, d'une autre installation ou d'un autre dossier des secrets | refus |
+
+Dans aucun de ces cas un secret n'est créé automatiquement. `admin.json` n'est jamais modifié par un refus. `node scripts/admin.mjs nouveau-secret` répare (nouvel identifiant d'installation, nouveau marqueur, nouveau secret).
+
+Pour repartir réellement de zéro, supprimez le dossier des secrets **et** le marqueur indiqué par `node scripts/admin.mjs etat`, puis lancez `initialiser`.
+
+#### Migration d'une installation existante
+
+- `admin.json` valide sans identifiant d'installation (installation antérieure) : au démarrage suivant, Jurgenita **établit d'abord** le marqueur externe (écriture exclusive), puis relie `admin.json` à l'installation (même empreinte : votre secret ne change pas). Si le marqueur ne peut pas être écrit, le démarrage est refusé et rien n'est modifié. Une migration interrompue reprend au démarrage suivant.
+- Anciens marqueurs des versions de développement (`data/secrets/admin-installation.json`, `data/.secrets.admin-initialise`) sans `admin.json` : **aucune** migration automatique, refus ; récupération par `nouveau-secret`.
+- Informations insuffisantes : initialisation locale explicite (`initialiser` ou `nouveau-secret`). L'absence de fichiers dans `data/` n'est jamais prise pour une première installation.
+
+### Connexion et déconnexion
+
+- La session est gardée dans un cookie `HttpOnly` et `SameSite=Strict`, que les autres sites ne peuvent ni lire ni utiliser. Chaque connexion crée une **nouvelle** session.
+- Elle expire après **12 heures d'inactivité**, et au plus tard **7 jours** après la connexion. Un redémarrage de Jurgenita ferme toutes les sessions.
+- Le bouton **Déconnexion**, en haut à droite, ferme la session immédiatement.
+- **Limitation des essais**, sans jamais bloquer toute la connexion administrateur :
+  - **par visiteur** (adresse réelle) : après **5 essais erronés**, chaque nouvel essai est retardé (1 seconde, puis le double à chaque erreur, jusqu'à 15 minutes). Ce retard est oublié 24 heures après le dernier essai, ou dès une connexion réussie ;
+  - **calculs simultanés** : au plus 4 vérifications du secret en même temps (le calcul est volontairement coûteux), plus une place réservée aux appareils connus ;
+  - **réserve commune** contre les attaques venues de nombreuses adresses : 30 vérifications d'avance, rechargées d'une par seconde. Les 10 dernières sont gardées pour les visiteurs qui n'ont encore fait aucune erreur. Quand elle est vide, l'attente annoncée (`Retry-After`) est de quelques secondes seulement ;
+  - **appareils connus** : une adresse qui s'est connectée avec succès dans les 30 derniers jours (100 au plus, oubliées au redémarrage) ne consomme pas la réserve commune ; elle reste soumise à son propre retard si elle se trompe.
+  - Il n'existe plus de plafond global qui bloquerait tout le monde pendant 15 minutes. Le journal note au plus 10 échecs par minute (les autres sont comptés), sans jamais la saisie.
+
+### Nouveau secret (oubli ou rotation)
+
+Sur la machine qui héberge Jurgenita, depuis le dossier `jurgenita` :
+
+```
+node scripts/admin.mjs nouveau-secret
+```
+
+La commande crée un nouveau secret et un nouvel identifiant d'installation, réécrit **d'abord** le marqueur d'installation, puis remplace l'empreinte et **ferme toutes les sessions ouvertes**, même si Jurgenita tourne. Elle sert aussi à récupérer après la disparition de `admin.json`, du dossier des secrets ou de `data/`, et à réparer un marqueur abîmé. Un marqueur illisible (droits) n'est jamais écrasé : la commande refuse et ne remplace rien. Le nouveau secret est remis dans `data/secrets/admin-premier-acces.txt`, comme au premier accès. Seule une personne qui a accès au disque peut le faire : il n'existe aucune récupération par email ou par le réseau. `node scripts/admin.mjs etat` indique si un premier accès est en attente et où se trouve le marqueur, sans afficher de secret.
+
+### Hébergement : HTTPS obligatoire, par un point d'écoute réservé au reverse proxy
+
+Jurgenita ne parle **jamais directement** au réseau. Elle a deux points d'écoute **séparés**. C'est le port sur lequel arrive une connexion qui décide de sa nature, jamais un en-tête :
+
+| Point d'écoute | Adresse | Accepte | Refuse |
+|---|---|---|---|
+| **local** (toujours) | `HOST:PORT`, par défaut `127.0.0.1:3000` ; `HOST` doit rester une adresse de bouclage | connexions de cette machine, noms locaux (`127.0.0.1`, `localhost`, `[::1]`) | toute autre connexion (coupée avant lecture) ; tout nom public ; toute requête portant un en-tête de proxy (`X-Forwarded-*`, `Forwarded`, `Via`, `X-Real-IP`) |
+| **reverse proxy** (seulement si l'adresse publique est déclarée) | `JURGENITA_PROXY_HOST:JURGENITA_PROXY_PORT`, par défaut `127.0.0.1` | connexions venues d'une adresse IP de `JURGENITA_PROXY_DE_CONFIANCE`, avec le nom public et **une seule** valeur `X-Forwarded-Proto: https` | toute autre connexion (coupée avant lecture) ; tout nom local (`Host: 127.0.0.1`, `localhost`…) ; `X-Forwarded-Proto` absent, vide, `http`, multiple (`https, http`, `http, https`, plusieurs lignes) ou autre |
+
+Conséquences :
+
+- Un reverse proxy branché sur le port du proxy n'est **jamais** pris pour un accès local, même s'il transmet `Host: 127.0.0.1` (réglage par défaut de nginx) : la requête est refusée.
+- Un reverse proxy branché par erreur sur le port **local** voit ses requêtes refusées dès qu'il ajoute `X-Forwarded-For` ou `X-Forwarded-Proto`, comme le demande la configuration ci-dessous.
+- Sur le point d'écoute du proxy, le cookie de session est `Secure` avec le préfixe `__Host-`, et le visiteur réel est lu dans `X-Forwarded-For`, en partant de la droite et en sautant les proxys déclarés. Sur le point d'écoute local, aucun de ces en-têtes n'est accepté.
+- Aucun port public supplémentaire : le point d'écoute local reste sur `127.0.0.1`. Seul le point d'écoute du proxy peut être ouvert à une interface réseau, et uniquement si le reverse proxy est sur une autre machine.
+
+Déclarer une adresse `https://` ne prouve pas que les connexions passent par un proxy HTTPS. C'est le **point d'écoute dédié** et l'**adresse source** de la connexion (vérifiée par le système, impossible à falsifier par un en-tête) qui le prouvent ; c'est ensuite le proxy déclaré qui atteste du HTTPS.
+
+#### Configuration de production
+
+`.env`, reverse proxy sur la même machine :
+
+```
+JURGENITA_URL_PUBLIQUE=https://jurgenita.mon-agence.fr
+JURGENITA_PROXY_DE_CONFIANCE=127.0.0.1
+JURGENITA_PROXY_PORT=3443
+# JURGENITA_PROXY_HOST=127.0.0.1   (par défaut)
+# HOST=127.0.0.1                   (ne pas changer)
+```
+
+Reverse proxy sur une autre machine (par exemple `10.0.0.5`), Jurgenita écoutant pour lui sur son interface `10.0.0.20` :
+
+```
+JURGENITA_PROXY_DE_CONFIANCE=10.0.0.5
+JURGENITA_PROXY_HOST=10.0.0.20
+```
+
+Fermez aussi ce port à toute autre machine dans le pare-feu : c'est une protection supplémentaire, car Jurgenita coupe déjà toute autre connexion.
+
+**nginx** :
+
+```nginx
+server {
+    listen 443 ssl;
+    server_name jurgenita.mon-agence.fr;
+    # ssl_certificate … ; ssl_certificate_key … ;
+    location / {
+        proxy_pass http://127.0.0.1:3443;          # JURGENITA_PROXY_PORT, jamais PORT
+        proxy_set_header Host $host;               # obligatoire : nginx enverrait sinon 127.0.0.1:3443 (refusé)
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto https;  # remplace toute valeur venue du visiteur
+    }
+}
+server {
+    listen 80;
+    server_name jurgenita.mon-agence.fr;
+    return 301 https://$host$request_uri;          # jamais de proxy_pass en HTTP
+}
+```
+
+**Caddy** (HTTPS et redirection automatiques) :
+
+```
+jurgenita.mon-agence.fr {
+    reverse_proxy 127.0.0.1:3443
+}
+```
+
+Caddy transmet le nom d'origine et remplace `X-Forwarded-For` et `X-Forwarded-Proto` venus du visiteur (sans `trusted_proxies`). Ne servez pas Jurgenita sous une adresse `http://` dans Caddy : `X-Forwarded-Proto` vaudrait alors `http`, et les requêtes seraient refusées.
+
+#### Démarrage refusé
+
+Jurgenita refuse de démarrer si :
+
+- `HOST` n'est pas une adresse de bouclage (`0.0.0.0`, adresse du réseau…), même avec le proxy configuré ;
+- `JURGENITA_URL_PUBLIQUE` n'est pas une adresse `https://` de site seule (sans chemin ni identifiant), ou désigne un nom local ;
+- `JURGENITA_URL_PUBLIQUE` est déclarée sans `JURGENITA_PROXY_DE_CONFIANCE` ou sans `JURGENITA_PROXY_PORT` ;
+- `JURGENITA_PROXY_DE_CONFIANCE` contient autre chose que des adresses IP exactes : pas de plage (`10.0.0.0/8`), ni `0.0.0.0` ou `::`, qui ne veulent pas dire « toutes » ;
+- `JURGENITA_PROXY_PORT` est égal à `PORT`, ou n'est pas un numéro de port ;
+- `JURGENITA_PROXY_HOST` n'est pas une adresse IP, ou n'écoute que cette machine alors que le proxy déclaré est ailleurs ;
+- `JURGENITA_PROXY_DE_CONFIANCE`, `JURGENITA_PROXY_PORT` ou `JURGENITA_PROXY_HOST` sont définies sans `JURGENITA_URL_PUBLIQUE` ;
+- le port du proxy est déjà occupé (pas de repli sur un autre port).
+
+Il n'existe pas d'exception « HTTP sans chiffrement ».
+
+**Changements par rapport aux versions précédentes** :
+
+- `HOST=0.0.0.0` n'est plus accepté : l'accès réseau passe par `JURGENITA_PROXY_PORT` et `JURGENITA_PROXY_HOST` ;
+- le reverse proxy doit viser `JURGENITA_PROXY_PORT`, pas `PORT` ;
+- un nom ajouté à `JURGENITA_ALLOWED_HOSTS` qui n'est pas local n'est servi que par le point d'écoute du proxy, en HTTPS.
+
+**Limite à connaître** : si le proxy déclaré est `127.0.0.1`, un autre programme de cette machine peut se connecter au port du proxy en se faisant passer pour lui. Réservez la machine à des comptes et programmes de confiance, ou placez le proxy sur une adresse dédiée.

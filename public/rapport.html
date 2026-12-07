@@ -66,6 +66,8 @@
         body: "{}",
       });
       const data = await res.json().catch(() => ({}));
+      // Lot 2b-1 : session absente ou expirée → page de connexion.
+      if (res.status === 401) { location.replace("/connexion.html"); return; }
       const root = document.getElementById("report");
       if (!res.ok) { root.replaceChildren(el("p", {}, data.erreur || "Rapport indisponible.")); return; }
       const { donnees: d, analyse: a } = data;

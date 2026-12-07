@@ -61,8 +61,22 @@ async function api(path, body, method = body === undefined ? "GET" : "POST") {
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const data = await res.json().catch(() => ({}));
+  // Lot 2b-1 : session absente ou expirée → page de connexion (une seule fois).
+  if (res.status === 401) versConnexion();
   if (!res.ok) throw Object.assign(new Error(data.erreur || `Erreur ${res.status}`), { status: res.status });
   return data;
+}
+
+let redirectionConnexion = false;
+function versConnexion() {
+  if (redirectionConnexion) return;
+  redirectionConnexion = true;
+  location.replace("/connexion.html");
+}
+
+async function deconnecter() {
+  try { await api("/api/deconnexion", {}); } catch { /* la session est de toute façon abandonnée */ }
+  versConnexion();
 }
 
 function toast(text) {
@@ -1293,6 +1307,14 @@ function tick() {
 }
 
 async function boot() {
+  // Lot 2b-1 : sans session, aucune donnée n'est demandée ; direction la connexion.
+  try {
+    if (!(await api("/api/session")).authentifie) return versConnexion();
+  } catch {
+    $("#mode").textContent = "Hors ligne";
+    return;
+  }
+  $("#btn-deconnexion").addEventListener("click", deconnecter);
   tick();
   setInterval(tick, 10000);
   setStatus("idle");

@@ -11,6 +11,7 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
+import { ouvrirSession, lancerServeur, initialiserPourTest } from "./aide-session.js";
 import http from "node:http";
 import fs from "node:fs";
 import os from "node:os";
@@ -723,11 +724,20 @@ test("sauvegarde altérée ou invalide : refusée avant toute restauration (chem
 // LINUX ET MACOS RÉELS
 // ===========================================================================
 
-async function demarrer({ secrets, rt, env = {} }) {
-  const enfant = spawn(process.execPath, ["server.js"], {
+// `apresInitialisation` : exécuté entre l'initialisation explicite (admin.mjs
+// initialiser, qui protège déjà le dossier) et le démarrage du serveur, pour
+// placer l'état que le serveur lui-même doit traiter.
+async function demarrer({ secrets, rt, env = {} }, { apresInitialisation } = {}) {
+  const options = {
     cwd: root,
     env: { ...process.env, PORT: "0", JURGENITA_DEMO: "1", JURGENITA_NO_SCHEDULER: "1", JURGENITA_SECRETS_DIR: secrets, JURGENITA_RUNTIME_DIR: rt, META_ACCESS_TOKEN: "", TIKTOK_ACCESS_TOKEN: "", LINKEDIN_ACCESS_TOKEN: "", TELEGRAM_BOT_TOKEN: "", GOOGLE_CLIENT_ID: "", GOOGLE_CLIENT_SECRET: "", JURGENITA_SECRETS_PERMISSIONS: "", ...env },
-  });
+  };
+  let enfant;
+  if (apresInitialisation) {
+    initialiserPourTest(options.env, options.cwd);
+    await apresInitialisation();
+    enfant = spawn(process.execPath, ["server.js"], options);
+  } else enfant = lancerServeur(process.execPath, ["server.js"], options);
   let journal = "";
   enfant.stdout.on("data", (c) => (journal += c));
   enfant.stderr.on("data", (c) => (journal += c));
@@ -735,12 +745,14 @@ async function demarrer({ secrets, rt, env = {} }) {
     enfant.stdout.on("data", () => { const m = journal.match(/http:\/\/[\d.]+:(\d+)/); if (m) resolve(Number(m[1])); });
     enfant.on("exit", (code) => reject(new Error(`serveur arrêté (${code}) :\n${journal}`)));
   });
+  sessionsParPort.set(port, await ouvrirSession(`http://127.0.0.1:${port}`, secrets)); // Lot 2b-1 : vraie session
   return { port, journal: () => journal, arreter: () => enfant.kill() };
 }
+const sessionsParPort = new Map();
 function appel(port, methode, chemin, corps, marque = "kora") {
   return new Promise((resolve, reject) => {
     const t0 = Date.now();
-    const req = http.request({ host: "127.0.0.1", port, method: methode, path: chemin, headers: { "x-jurgenita": "1", "content-type": "application/json", "x-marque": marque } }, (res) => {
+    const req = http.request({ host: "127.0.0.1", port, method: methode, path: chemin, headers: { "x-jurgenita": "1", cookie: sessionsParPort.get(port), "content-type": "application/json", "x-marque": marque } }, (res) => {
       let d = ""; res.on("data", (c) => (d += c)); res.on("end", () => { let json = null; try { json = JSON.parse(d); } catch { /* */ } resolve({ status: res.statusCode, corps: json, texte: d, ms: Date.now() - t0 }); });
     });
     req.on("error", reject);
@@ -774,14 +786,17 @@ test("POSIX (réel) : première exécution — dossier des secrets créé en 700
 
 test("POSIX (réel) : droits trop larges — resserrés au démarrage, contenu identique, sauvegarde écrite avant, en 700/600", surPosix, async () => {
   const i = installation("ouvert");
-  fs.mkdirSync(path.join(i.secrets, "brands"), { recursive: true });
   const kora = path.join(i.secrets, "brands", "kora.json");
   const jeton = path.join(i.secrets, "google-token.json");
-  fs.writeFileSync(kora, JSON.stringify({ tiktok_token: "tkFactice2b4AbCdEfGh" }));
-  fs.writeFileSync(jeton, JSON.stringify({ refresh_token: "1//factice2b4" }));
-  fs.chmodSync(i.secrets, 0o777); fs.chmodSync(path.join(i.secrets, "brands"), 0o755); fs.chmodSync(kora, 0o666); fs.chmodSync(jeton, 0o644);
-  const avant = { kora: empreinte(kora), jeton: empreinte(jeton) };
-  const srv = await demarrer(i);
+  let avant;
+  // Droits élargis APRÈS l'initialisation : c'est le serveur qui doit les resserrer.
+  const srv = await demarrer(i, { apresInitialisation: () => {
+    fs.mkdirSync(path.join(i.secrets, "brands"), { recursive: true });
+    fs.writeFileSync(kora, JSON.stringify({ tiktok_token: "tkFactice2b4AbCdEfGh" }));
+    fs.writeFileSync(jeton, JSON.stringify({ refresh_token: "1//factice2b4" }));
+    fs.chmodSync(i.secrets, 0o777); fs.chmodSync(path.join(i.secrets, "brands"), 0o755); fs.chmodSync(kora, 0o666); fs.chmodSync(jeton, 0o644);
+    avant = { kora: empreinte(kora), jeton: empreinte(jeton) };
+  } });
   try {
     assert.equal(mode(i.secrets), 0o700);
     assert.equal(mode(path.join(i.secrets, "brands")), 0o700);
@@ -927,15 +942,35 @@ test("POSIX (réel) : .env — contrôle informatif seulement, jamais modifié",
   assert.ok(!JSON.stringify(r).includes("sk-ant-factice"));
 });
 
-test("POSIX (réel) : dossier supprimé pendant l'exécution → recréé protégé avant d'écrire", surPosix, async () => {
+// Lot 2b-1 : la suppression du dossier des secrets emporte admin.json → les
+// sessions sont refusées et rien n'est régénéré ; la récupération passe par
+// la commande locale. La recréation protégée avant écriture (avantEcriture)
+// reste vérifiée ici, sur le serveur, après cette récupération explicite.
+test("POSIX (réel) : dossier supprimé pendant l'exécution → accès refusé, puis récupération locale ; dossier recréé protégé avant d'écrire", surPosix, async () => {
   const i = installation("recree");
   const srv = await demarrer(i);
   try {
     fs.rmSync(i.secrets, { recursive: true, force: true });
+    assert.equal((await appel(srv.port, "PUT", "/api/brand/connexions", { meta_page_id: "p" })).status, 401, "session refusée : admin.json a disparu");
+    assert.equal(fs.existsSync(i.secrets), false, "rien recréé ni régénéré par une requête refusée");
+    const r = spawnSync(process.execPath, [path.join(root, "scripts", "admin.mjs"), "nouveau-secret"], { encoding: "utf8", env: { ...process.env, JURGENITA_SECRETS_DIR: i.secrets, JURGENITA_SECRETS_BACKUP_DIR: i.sauvegardes, JURGENITA_SECRETS_PERMISSIONS: "" } });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(mode(i.secrets), 0o700, "recréé protégé par la commande locale");
+    sessionsParPort.set(srv.port, await ouvrirSession(`http://127.0.0.1:${srv.port}`, i.secrets, { secret: fs.readFileSync(path.join(i.secrets, "admin-premier-acces.txt"), "utf8").trim() }));
+    fs.rmSync(path.join(i.secrets, "brands"), { recursive: true, force: true });
     assert.equal((await appel(srv.port, "PUT", "/api/brand/connexions", { meta_page_id: "p" })).status, 200);
-    assert.equal(mode(i.secrets), 0o700);
+    assert.equal(mode(path.join(i.secrets, "brands")), 0o700);
     assert.equal(mode(path.join(i.secrets, "brands", "kora.json")), 0o600);
   } finally { srv.arreter(); }
+});
+
+test("POSIX (réel) : avantEcriture — dossier des secrets disparu → recréé protégé (700) avant toute écriture", surPosix, async () => {
+  const i = installation("avant-ecriture");
+  await sdAvec(i, async () => {
+    assert.equal(fs.existsSync(i.secrets), false);
+    await sd.avantEcriture();
+    assert.equal(mode(i.secrets), 0o700);
+  });
 });
 
 test("POSIX (réel) : restauration manuelle — aperçu sans effet, application dans l'ordre, refus si la sauvegarde est exposée", surPosix, async () => {

@@ -4,6 +4,7 @@
 import { test, before, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { connecter, cookiePour, lancerServeur } from "./aide-session.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -406,7 +407,7 @@ test("A15 : une seule instance par dossier de données ; verrou d'une instance a
 // sans exécuter ce nettoyage : il ne sert qu'à simuler un arrêt brutal.
 const ARRET_IPC = `data:text/javascript,${encodeURIComponent('process.on("message", (m) => { if (m === "arreter") process.exit(0); });')}`;
 function lancer(runtime, extraEnv = {}) {
-  const proc = spawn(process.execPath, ["--import", ARRET_IPC, "server.js"], {
+  const proc = lancerServeur(process.execPath, ["--import", ARRET_IPC, "server.js"], {
     cwd: root,
     stdio: ["pipe", "pipe", "pipe", "ipc"],
     env: {
@@ -421,7 +422,7 @@ function lancer(runtime, extraEnv = {}) {
     proc.stdout.on("data", (c) => { sortie += c; const m = String(sortie).match(/http:\/\/[\d.]+:(\d+)/); if (m) resolve(`http://127.0.0.1:${m[1]}`); });
     proc.stderr.on("data", (c) => { sortie += c; });
     proc.on("exit", (code) => reject(Object.assign(new Error(`arrêt (code ${code})`), { code, sortie })));
-  });
+  }).then((b) => connecter(b, path.join(path.dirname(runtime), "secrets-serveur"))); // Lot 2b-1 : vraie session
   return { proc, pret };
 }
 const arreter = (proc) => new Promise((r) => { if (proc.exitCode !== null) return r(); proc.on("exit", r); proc.kill(); });
@@ -443,11 +444,11 @@ test("A11 : journal corrompu au démarrage → données indisponibles (503), jam
   const { proc, pret } = lancer(rt);
   try {
     const url = await pret;
-    const s = await (await realFetch(`${url}/api/status`, { headers: { "x-jurgenita": "1" } })).json();
+    const s = await (await realFetch(`${url}/api/status`, { headers: { "x-jurgenita": "1", cookie: cookiePour(url) } })).json();
     assert.match(s.indisponible, /journal invalide/);
-    const d = await realFetch(`${url}/api/data/calendar`, { headers: { "x-jurgenita": "1" } });
+    const d = await realFetch(`${url}/api/data/calendar`, { headers: { "x-jurgenita": "1", cookie: cookiePour(url) } });
     assert.equal(d.status, 503);
-    const w = await realFetch(`${url}/api/calendar`, { method: "POST", headers: { "x-jurgenita": "1", "content-type": "application/json" }, body: "{}" });
+    const w = await realFetch(`${url}/api/calendar`, { method: "POST", headers: { "x-jurgenita": "1", cookie: cookiePour(url), "content-type": "application/json" }, body: "{}" });
     assert.equal(w.status, 503);
   } finally { await arreter(proc); }
 });
@@ -459,7 +460,7 @@ test("A11 : état préparé orphelin (sans journal) → données indisponibles",
   const { proc, pret } = lancer(rt);
   try {
     const url = await pret;
-    assert.match((await (await realFetch(`${url}/api/status`, { headers: { "x-jurgenita": "1" } })).json()).indisponible, /orphelin/);
+    assert.match((await (await realFetch(`${url}/api/status`, { headers: { "x-jurgenita": "1", cookie: cookiePour(url) } })).json()).indisponible, /orphelin/);
   } finally { await arreter(proc); }
 });
 

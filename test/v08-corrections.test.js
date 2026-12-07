@@ -5,6 +5,7 @@
 import { test, before, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { connecter, cookiePour, secretAdmin, lancerServeur } from "./aide-session.js";
 import { createRequire } from "node:module";
 import fs from "node:fs";
 import os from "node:os";
@@ -138,7 +139,7 @@ test("P-3 : logique de l'éditeur (public/edition.js) — seuls les champs modif
 // ---------- Routes réelles (serveurs isolés, mode démo) ----------
 
 function demarrer(runtime, nom) {
-  const server = spawn(process.execPath, ["server.js"], {
+  const server = lancerServeur(process.execPath, ["server.js"], {
     cwd: root,
     env: {
       ...process.env, PORT: "0", JURGENITA_DEMO: "1", JURGENITA_NO_SCHEDULER: "1",
@@ -149,11 +150,11 @@ function demarrer(runtime, nom) {
   const url = new Promise((resolve, reject) => {
     server.stdout.on("data", (c) => { const m = String(c).match(/http:\/\/[\d.]+:(\d+)/); if (m) resolve(`http://127.0.0.1:${m[1]}`); });
     server.on("exit", (code) => reject(new Error(`serveur arrêté (code ${code})`)));
-  });
+  }).then((b) => connecter(b, path.join(tmp, `secrets-${nom}`))); // Lot 2b-1 : vraie session
   return { server, url };
 }
 const appel = (url) => async (p, body, marque = "kora") => {
-  const res = await realFetch(url + p, { method: body ? "POST" : "GET", headers: { "x-jurgenita": "1", "x-marque": marque, ...(body ? { "content-type": "application/json" } : {}) }, body: body ? JSON.stringify(body) : undefined });
+  const res = await realFetch(url + p, { method: body ? "POST" : "GET", headers: { "x-jurgenita": "1", cookie: cookiePour(url), "x-marque": marque, ...(body ? { "content-type": "application/json" } : {}) }, body: body ? JSON.stringify(body) : undefined });
   return { status: res.status, body: await res.json() };
 };
 const demain = () => { const d = new Date(Date.now() + 86400000); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
@@ -288,7 +289,12 @@ test("(6) et (7) interface : date modifiée avec retours à la ligne → approba
     await page.addInitScript(() => localStorage.setItem("jurgenita.brand", "kora"));
     const dialogues = [];
     page.on("dialog", (d) => { dialogues.push(d.message()); d.accept(); });
+    // Lot 2b-1 : connexion par la vraie page de connexion de l'interface.
     await page.goto(base8);
+    await page.waitForURL(`${base8}/connexion.html`);
+    await page.fill("#secret", secretAdmin(path.join(tmp, "secrets-ui")));
+    await page.click("#valider");
+    await page.waitForURL(`${base8}/`);
     await page.click('.nav-btn[data-view="calendrier"]');
     // (6) Changer seulement la date d'un contenu approuvé contenant des retours à la ligne.
     await page.locator(".cal-item", { hasText: "sur deux lignes" }).first().click();

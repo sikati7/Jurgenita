@@ -6,6 +6,7 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { ouvrirSession, lancerServeur } from "./aide-session.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -42,7 +43,7 @@ before(async () => {
   fs.mkdirSync(secrets, { recursive: true });
   fs.writeFileSync(path.join(secrets, "google-token.json"), JSON.stringify({ refresh_token: "faux-rafraichissement-v14", scope: "https://www.googleapis.com/auth/business.manage" }));
   journal = path.join(tmp, "appels.jsonl");
-  proc = spawn(process.execPath, ["--import", FAUX_API, "server.js"], {
+  proc = lancerServeur(process.execPath, ["--import", FAUX_API, "server.js"], {
     cwd: root,
     env: {
       ...process.env, PORT: "0", JURGENITA_DEMO: "1", JURGENITA_NO_SCHEDULER: "1",
@@ -60,14 +61,16 @@ before(async () => {
     proc.stderr.on("data", (c) => { sortie += c; });
     proc.on("exit", (code) => reject(new Error(`arrêt (code ${code}) : ${sortie}`)));
   });
+  cookie = await ouvrirSession(url, secrets); // Lot 2b-1 : vraie session
 });
+let cookie;
 after(async () => {
   await new Promise((r) => { if (proc.exitCode !== null) return r(); proc.on("exit", r); proc.kill(); });
   fs.rmSync(tmp, { recursive: true, force: true });
 });
 
 async function appel(chemin, corps, method = "POST") {
-  const res = await fetch(`${url}${chemin}`, { method, headers: { "x-jurgenita": "1", "content-type": "application/json" }, body: corps === undefined ? undefined : JSON.stringify(corps) });
+  const res = await fetch(`${url}${chemin}`, { method, headers: { "x-jurgenita": "1", cookie, "content-type": "application/json" }, body: corps === undefined ? undefined : JSON.stringify(corps) });
   const texte = await res.text();
   let json = null;
   try { json = JSON.parse(texte); } catch { /* texte brut */ }

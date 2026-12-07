@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>Connexion · Jurgenita</title>
+  <meta name="theme-color" content="#05080f">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <style>
+    :root { --bg: #05080f; --panel: #0e182a; --line: rgba(80, 200, 255, .25); --cyan: #4fd8ff; --red: #ff5470; --green: #4ade80; --text: #e6f1ff; --muted: #8aa0bd; }
+    * { box-sizing: border-box; }
+    body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 16px; background: radial-gradient(1200px 700px at 30% 20%, #0c1a33 0%, var(--bg) 60%); color: var(--text); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+    main { width: 100%; max-width: 420px; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 24px; }
+    h1 { margin: 0 0 4px; font-size: 18px; letter-spacing: .2em; color: var(--cyan); }
+    p { margin: 8px 0; }
+    .muted { color: var(--muted); font-size: 14px; }
+    label { display: block; margin-top: 16px; font-weight: 600; }
+    input { width: 100%; margin-top: 6px; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line); background: #050b16; color: var(--text); font: 15px ui-monospace, SFMono-Regular, Menlo, monospace; }
+    input:focus-visible, button:focus-visible, a:focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
+    button { margin-top: 16px; width: 100%; padding: 10px 16px; border-radius: 10px; border: 1px solid var(--cyan); background: var(--cyan); color: #04101c; font: 600 15px system-ui, sans-serif; cursor: pointer; }
+    button:disabled { opacity: .6; cursor: wait; }
+    .message { min-height: 1.5em; margin-top: 12px; }
+    .message.erreur { color: var(--red); }
+    .message.ok { color: var(--green); }
+    a { color: var(--cyan); }
+    details { margin-top: 16px; }
+    code { font-size: 13px; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>JURGENITA</h1>
+    <p class="muted">Accès réservé à l'administrateur.</p>
+    <form id="form-connexion" novalidate>
+      <label for="secret">Secret administrateur</label>
+      <input id="secret" name="secret" type="password" autocomplete="current-password" spellcheck="false" autocapitalize="off" required>
+      <button type="submit" id="valider">Se connecter</button>
+      <p class="message" id="message" role="status" aria-live="polite"></p>
+    </form>
+    <details>
+      <summary>Premier accès ou secret perdu</summary>
+      <p class="muted">Au premier démarrage, Jurgenita place le secret dans le fichier <code>admin-premier-acces.txt</code> du dossier des secrets (son chemin s'affiche dans la console). Il est supprimé après la première connexion.</p>
+      <p class="muted">Secret perdu : arrêtez Jurgenita puis lancez <code>node scripts/admin.mjs nouveau-secret</code> sur la machine qui l'héberge.</p>
+    </details>
+  </main>
+  <script src="/connexion.js"></script>
+</body>
+</html>

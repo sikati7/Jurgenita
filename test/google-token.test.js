@@ -4,6 +4,7 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { ouvrirSession, lancerServeur } from "./aide-session.js";
 import http from "node:http";
 import fs from "node:fs";
 import os from "node:os";
@@ -30,7 +31,7 @@ async function startServer({ token = null, brandsJson = null } = {}) {
   const sauvegardes = newDir("sauvegardes"); // sauvegardes de droits (2b.4) propres à ce serveur
   if (token !== null) fs.writeFileSync(path.join(secrets, "google-token.json"), token);
   if (brandsJson !== null) fs.writeFileSync(path.join(runtime, "brands.json"), brandsJson);
-  const child = spawn(process.execPath, ["server.js"], {
+  const child = lancerServeur(process.execPath, ["server.js"], {
     cwd: root,
     env: {
       ...process.env,
@@ -49,12 +50,14 @@ async function startServer({ token = null, brandsJson = null } = {}) {
     new Promise((resolve) => child.stdout.on("data", () => { const m = logs.match(/http:\/\/[\d.]+:(\d+)/); if (m) resolve(Number(m[1])); })),
     exited.then((code) => { throw Object.assign(new Error(`le serveur s'est arrêté au démarrage (code ${code})`), { logs: () => logs, code }); }),
   ]);
+  cookies.set(port, await ouvrirSession(`http://127.0.0.1:${port}`, secrets)); // Lot 2b-1 : vraie session
   return { port, logs: () => logs, exited, stop: () => child.kill(), tokenFile: path.join(secrets, "google-token.json") };
 }
+const cookies = new Map();
 
 function call(port, method, p, body, brand) {
   return new Promise((resolve, reject) => {
-    const req = http.request({ host: "127.0.0.1", port, method, path: p, headers: { "x-jurgenita": "1", "content-type": "application/json", ...(brand ? { "x-marque": brand } : {}) } }, (res) => {
+    const req = http.request({ host: "127.0.0.1", port, method, path: p, headers: { "x-jurgenita": "1", cookie: cookies.get(port), "content-type": "application/json", ...(brand ? { "x-marque": brand } : {}) } }, (res) => {
       let d = ""; res.on("data", (c) => (d += c)); res.on("end", () => { let json = null; try { json = JSON.parse(d); } catch { /* */ } resolve({ status: res.statusCode, body: json, text: d }); });
     });
     req.on("error", reject);

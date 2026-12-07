@@ -18,7 +18,10 @@
 //    préalable (OPTIONS), toujours refusée.
 //    ATTENTION : ce signe n'est PAS une authentification (n'importe quel
 //    programme local peut l'envoyer) ; il empêche seulement qu'un autre site
-//    déclenche une requête à l'insu de l'utilisateur.
+//    déclenche une requête à l'insu de l'utilisateur. Le contenu d'un
+//    « Authorization: Bearer » n'est jamais vérifié ni accepté comme preuve
+//    d'identité : l'accès administrateur exige une session (Lot 2b-1,
+//    auth.js et routes-acces.js).
 
 const READ_METHODS = new Set(["GET", "HEAD"]);
 // Valeurs de Sec-Fetch-Site acceptées sur l'API : Jurgenita elle-même, ou une

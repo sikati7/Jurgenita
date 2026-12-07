@@ -5,6 +5,7 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
+import { ouvrirSession, lancerServeur } from "./aide-session.js";
 import http from "node:http";
 import fs from "node:fs";
 import os from "node:os";
@@ -185,7 +186,7 @@ test("serveur : démarre avec un fichier d'accès abîmé, refuse de l'écraser 
   fs.writeFileSync(broken, "{ tronqué");
   fs.writeFileSync(path.join(secrets, "brands", `.kora.json.abc123${TEMP_SUFFIX}`), "{ reste d'une écriture interrompue");
   const before = fs.readFileSync(broken);
-  const server = spawn(process.execPath, ["server.js"], {
+  const server = lancerServeur(process.execPath, ["server.js"], {
     cwd: root,
     env: { ...process.env, PORT: "0", JURGENITA_DEMO: "1", JURGENITA_NO_SCHEDULER: "1", JURGENITA_RUNTIME_DIR: runtime, JURGENITA_SECRETS_DIR: secrets, JURGENITA_SECRETS_BACKUP_DIR: sauvegardes, META_ACCESS_TOKEN: "", TELEGRAM_BOT_TOKEN: "" },
   });
@@ -197,8 +198,9 @@ test("serveur : démarre avec un fichier d'accès abîmé, refuse de l'écraser 
       server.stdout.on("data", (c) => { const m = String(c).match(/:(\d+)\n/); if (m) resolve(Number(m[1])); });
       server.on("exit", (code) => reject(new Error(`arrêt du serveur (code ${code}) :\n${logs.slice(0, 500)}`)));
     });
+    const cookie = await ouvrirSession(`http://127.0.0.1:${port}`, secrets); // Lot 2b-1 : vraie session
     const call = (method, p, body, brand) => new Promise((resolve, reject) => {
-      const req = http.request({ host: "127.0.0.1", port, method, path: p, headers: { "x-jurgenita": "1", "content-type": "application/json", ...(brand ? { "x-marque": brand } : {}) } }, (res) => {
+      const req = http.request({ host: "127.0.0.1", port, method, path: p, headers: { "x-jurgenita": "1", cookie, "content-type": "application/json", ...(brand ? { "x-marque": brand } : {}) } }, (res) => {
         let d = ""; res.on("data", (c) => (d += c)); res.on("end", () => resolve({ status: res.statusCode, body: JSON.parse(d) }));
       });
       req.on("error", reject);

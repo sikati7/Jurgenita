@@ -9,6 +9,7 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { ouvrirSession, lancerServeur } from "./aide-session.js";
 import http from "node:http";
 import fs from "node:fs";
 import os from "node:os";
@@ -273,7 +274,7 @@ async function startServer() {
   const lockWrite = path.join(ctl, "verrou-ecriture");
   const lockRead = path.join(ctl, "verrou-lecture");
   const lockDelete = path.join(ctl, "verrou-effacement");
-  const child = spawn(process.execPath, ["--import", pathToFileURL(preload).href, "server.js"], {
+  const child = lancerServeur(process.execPath, ["--import", pathToFileURL(preload).href, "server.js"], {
     cwd: root,
     env: {
       ...process.env, PORT: "0", JURGENITA_DEMO: "1", JURGENITA_NO_SCHEDULER: "1",
@@ -289,6 +290,7 @@ async function startServer() {
     child.stdout.on("data", () => { const m = logs.match(/http:\/\/[\d.]+:(\d+)/); if (m) resolve(Number(m[1])); });
     child.on("exit", (code) => reject(new Error(`serveur arrêté (code ${code}) :\n${logs}`)));
   });
+  sessionsParPort.set(port, await ouvrirSession(`http://127.0.0.1:${port}`, secrets)); // Lot 2b-1 : vraie session
   const secretFile = path.join(secrets, "brands", "kora.json");
   return {
     port, secretFile, logs: () => logs, stop: () => child.kill(),
@@ -298,10 +300,11 @@ async function startServer() {
   };
 }
 
+const sessionsParPort = new Map();
 function call(port, method, p, body, brand = "kora") {
   return new Promise((resolve, reject) => {
     const t0 = Date.now();
-    const req = http.request({ host: "127.0.0.1", port, method, path: p, headers: { "x-jurgenita": "1", "content-type": "application/json", ...(brand ? { "x-marque": brand } : {}) } }, (res) => {
+    const req = http.request({ host: "127.0.0.1", port, method, path: p, headers: { "x-jurgenita": "1", cookie: sessionsParPort.get(port), "content-type": "application/json", ...(brand ? { "x-marque": brand } : {}) } }, (res) => {
       let d = ""; res.on("data", (c) => (d += c)); res.on("end", () => { let json = null; try { json = JSON.parse(d); } catch { /* */ } resolve({ status: res.statusCode, headers: res.headers, body: json, text: d, ms: Date.now() - t0 }); });
     });
     req.on("error", reject);

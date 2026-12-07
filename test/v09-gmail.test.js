@@ -5,6 +5,7 @@
 import { test, before, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { connecter, cookiePour, lancerServeur } from "./aide-session.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -142,7 +143,7 @@ function lancer({ connecte }) {
   if (connecte) fs.writeFileSync(path.join(secrets, "google-token.json"), JSON.stringify({ refresh_token: "faux-rafraichissement-v09", scope: "" }));
   const journal = path.join(base, "appels-gmail.jsonl");
   const runtime = path.join(base, "runtime");
-  const proc = spawn(process.execPath, ["--import", FAUX_GOOGLE, "server.js"], {
+  const proc = lancerServeur(process.execPath, ["--import", FAUX_GOOGLE, "server.js"], {
     cwd: root,
     env: {
       ...process.env, PORT: "0", JURGENITA_DEMO: "1", JURGENITA_NO_SCHEDULER: "1",
@@ -157,13 +158,13 @@ function lancer({ connecte }) {
     proc.stdout.on("data", (c) => { sortie += c; const m = String(sortie).match(/http:\/\/[\d.]+:(\d+)/); if (m) resolve(`http://127.0.0.1:${m[1]}`); });
     proc.stderr.on("data", (c) => { sortie += c; });
     proc.on("exit", (code) => reject(new Error(`arrêt (code ${code}) : ${sortie}`)));
-  });
+  }).then((b) => connecter(b, secrets)); // Lot 2b-1 : vraie session
   const brouillonsGmail = () => (fs.existsSync(journal) ? fs.readFileSync(journal, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
   const brouillonsLocaux = () => { const f = path.join(runtime, "drafts.json"); return fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, "utf8")) : null; };
   return { proc, pret, brouillonsGmail, brouillonsLocaux };
 }
 const arreter = (proc) => new Promise((r) => { if (proc.exitCode !== null || proc.signalCode !== null) return r(); proc.on("exit", r); proc.kill(); });
-const poster = (url, corps) => realFetch(`${url}/api/drafts`, { method: "POST", headers: { "x-jurgenita": "1", "content-type": "application/json" }, body: JSON.stringify(corps) });
+const poster = (url, corps) => realFetch(`${url}/api/drafts`, { method: "POST", headers: { "x-jurgenita": "1", cookie: cookiePour(url), "content-type": "application/json" }, body: JSON.stringify(corps) });
 
 const INJECTIONS = [
   { destinataire: "ana@mail.example\r\nBcc: espion@mail.example" },

@@ -5,6 +5,7 @@
 import { test, before, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { ouvrirSession, lancerServeur } from "./aide-session.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -357,7 +358,7 @@ globalThis.fetch = async (url, options = {}) => {
 test("V-15 : Telegram bloqué → la validation client répond immédiatement ; aucun jeton dans les journaux", async () => {
   const dossier = fs.mkdtempSync(path.join(tmp, "serveur-"));
   const journalAppels = path.join(dossier, "appels.txt");
-  const proc = spawn(process.execPath, ["--import", FAUX_TELEGRAM, "server.js"], {
+  const proc = lancerServeur(process.execPath, ["--import", FAUX_TELEGRAM, "server.js"], {
     cwd: root,
     env: {
       ...process.env, PORT: "0", JURGENITA_DEMO: "1", JURGENITA_NO_SCHEDULER: "1",
@@ -374,8 +375,9 @@ test("V-15 : Telegram bloqué → la validation client répond immédiatement ; 
       proc.stderr.on("data", (c) => { sortie += c; });
       proc.on("exit", (code) => reject(new Error(`arrêt (code ${code}) : ${sortie}`)));
     });
+    const cookie = await ouvrirSession(base, path.join(dossier, "secrets")); // Lot 2b-1 : vraie session
     const appel = async (chemin, corps, marque) => {
-      const res = await realFetch(base + chemin, { method: corps === undefined ? "GET" : "POST", headers: { "x-jurgenita": "1", ...(marque ? { "x-marque": marque } : {}), ...(corps === undefined ? {} : { "content-type": "application/json" }) }, body: corps === undefined ? undefined : JSON.stringify(corps) });
+      const res = await realFetch(base + chemin, { method: corps === undefined ? "GET" : "POST", headers: { "x-jurgenita": "1", cookie, ...(marque ? { "x-marque": marque } : {}), ...(corps === undefined ? {} : { "content-type": "application/json" }) }, body: corps === undefined ? undefined : JSON.stringify(corps) });
       return { status: res.status, body: await res.json() };
     };
     const lien = (await appel("/api/brand/validation-link", {}, "kora")).body.chemin;
