@@ -902,6 +902,8 @@ test("disparition : admin.json supprimé pendant l'exécution → sessions et co
     const essai = await connexion(base, ancien);
     assert.equal(essai.status, 503, "aucune connexion possible");
     assert.ok(!essai.texte.includes("admin.json"), "réponse sans détail");
+    // Le journal arrive par un autre canal que la réponse : attente bornée (2 s).
+    for (let i = 0; i < 40 && !/nouveau-secret/.test(s.sortie()); i++) await new Promise((r) => setTimeout(r, 50));
     assert.match(s.sortie(), /nouveau-secret/, "récupération indiquée dans le journal");
     assert.deepEqual(fs.readdirSync(s.secrets).filter((n) => n.startsWith("admin") && n !== "admin-installation.json"), [], "rien de régénéré");
     // Fichier remis tel quel pendant l'exécution : les sessions fermées restent fermées.

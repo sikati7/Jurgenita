@@ -374,7 +374,10 @@ export function creerSuiviGeneration(fichier = fichierAdmin()) {
 // ---------------------------------------------------------------------------
 // Sessions (mémoire uniquement)
 // ---------------------------------------------------------------------------
-const empreinteSession = (id) => createHash("sha256").update(id).digest("hex");
+// Empreinte d'un identifiant de session (clé de la table des sessions). Elle
+// peut être conservée ailleurs (connexions Google en cours, V-20) sans exposer
+// l'identifiant : elle ne permet pas de se présenter comme la session.
+export const empreinteSession = (id) => createHash("sha256").update(id).digest("hex");
 const FORMAT_SESSION = /^[A-Za-z0-9_-]{43}$/;
 
 export function creerSessions({ maintenant = () => Date.now(), generationCourante, inactiviteMs = INACTIVITE_MS, dureeMaxMs = DUREE_MAX_MS, max = MAX_SESSIONS } = {}) {
@@ -404,6 +407,22 @@ export function creerSessions({ maintenant = () => Date.now(), generationCourant
         return false;
       }
       s.vu = t;
+      return true;
+    },
+    // Vrai si la session d'empreinte `cle` existe et est encore valable, SANS
+    // prolonger son activité (retour de Google, V-20 : ce n'est pas une
+    // action de l'administrateur). Mêmes règles que valider().
+    valideParEmpreinte(cle) {
+      if (typeof cle !== "string" || !/^[0-9a-f]{64}$/.test(cle)) return false;
+      const s = sessions.get(cle);
+      if (!s) return false;
+      const t = maintenant();
+      const generation = generationCourante();
+      if (!generation) { sessions.clear(); return false; }
+      if (s.generation !== generation || t - s.vu >= inactiviteMs || t - s.cree >= dureeMaxMs) {
+        sessions.delete(cle);
+        return false;
+      }
       return true;
     },
     supprimer(id) {

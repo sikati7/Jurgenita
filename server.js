@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { randomUUID, randomBytes } from "node:crypto";
 import Anthropic from "@anthropic-ai/sdk";
 import * as redaction from "./src/redact.js";
-import { createStateStore } from "./src/oauth-states.js";
+import { createStateStore, cookieOauth, cookieOauthEffacement, nomCookieOauth, CHEMIN_RETOUR as CHEMIN_RETOUR_OAUTH } from "./src/oauth-states.js";
 import { safeForLog } from "./src/safe-error.js";
 import * as reseau from "./src/reseau.js";
 
@@ -87,7 +87,6 @@ const brain = LIVE ? await import("./src/claude.js") : await import("./src/demo.
 redaction.addSecretSource(() => brands.secretsForRedaction());
 
 const PORT = Number(process.env.PORT || 3000);
-const GOOGLE_REDIRECT = `http://127.0.0.1:${PORT}/auth/google/callback`;
 const PUBLIC_DIR = path.join(here, "public");
 const GLOBAL_DATA = { inbox: () => sources.inbox(), agenda: () => sources.agenda(), drafts: () => store.read("drafts") };
 const BRAND_DATA = {
@@ -371,29 +370,69 @@ async function handleValidation(req, res, url) {
 }
 
 // Connexion Google (OAuth) : /auth/google redirige vers Google, qui revient sur le callback.
-const oauthStates = createStateStore();
-async function handleAuth(req, res, url) {
+// V-20 (Lot 2b-2a) : chaque connexion est liée à la session administrateur qui
+// l'a lancée (empreinte), à un nonce remis dans un cookie temporaire
+// (empreinte) et à l'adresse de retour du point d'écoute utilisé.
+const oauthStates = createStateStore({ sessionValide: (empreinte) => sessions.valideParEmpreinte(empreinte) });
+
+// Adresse de retour du point d'écoute, tirée de la configuration seulement
+// (jamais de Host ni de X-Forwarded-Host) : local → 127.0.0.1 et le port
+// d'écoute réel ; reverse proxy → JURGENITA_URL_PUBLIQUE (à déclarer dans la
+// console Google, CONNEXIONS.md section 2).
+function adresseRetourGoogle(ecoute) {
+  if (ecoute === reseau.PROXY) return `${confReseau.urlPublique}${CHEMIN_RETOUR_OAUTH}`;
+  return `http://127.0.0.1:${server.address()?.port ?? PORT}${CHEMIN_RETOUR_OAUTH}`;
+}
+
+function pageRetourGoogle(res, message, https) {
+  res.writeHead(200, {
+    "content-type": "text/html; charset=utf-8",
+    "cache-control": "no-store",
+    // Données temporaires de la connexion : supprimées dans tous les cas.
+    "set-cookie": cookieOauthEffacement({ https }),
+  });
+  res.end(`<!doctype html><meta charset="utf-8"><title>Jurgenita</title><body style="background:#05080f;color:#e6f1ff;font:16px system-ui;display:grid;place-items:center;height:100vh;margin:0"><div style="text-align:center"><p>${message.replace(/[<>&]/g, "")}</p><p><a style="color:#4fd8ff" href="/">Retour à Jurgenita</a></p></div>`);
+}
+
+async function handleAuth(req, res, url, session, ecoute) {
   if (url.pathname === "/auth/google") {
     if (!google.configured()) {
       res.writeHead(400, { "content-type": "text/plain; charset=utf-8" }).end("Ajoutez GOOGLE_CLIENT_ID et GOOGLE_CLIENT_SECRET dans .env (voir CONNEXIONS.md).");
       return;
     }
+    // Route administrateur (routes-acces.js) : la session est déjà vérifiée ;
+    // revérifiée ici, car la connexion lui est liée.
+    if (!sessions.valider(session.id)) return refuserSansSession(req, res, url);
     // V-20 : PKCE ; le verifier reste ici, avec le state (jamais dans le navigateur).
     const pkce = google.nouveauPkce();
-    const state = oauthStates.create({ verifier: pkce.verifier });
-    res.writeHead(302, { location: google.authUrl(GOOGLE_REDIRECT, state, pkce.challenge) }).end();
+    const redirectUri = adresseRetourGoogle(ecoute);
+    const { state, nonce } = oauthStates.ouvrir({ verifier: pkce.verifier, session: auth.empreinteSession(session.id), redirectUri });
+    res.writeHead(302, {
+      location: google.authUrl(redirectUri, state, pkce.challenge),
+      "set-cookie": cookieOauth(nonce, { https: session.https }),
+      "cache-control": "no-store",
+    }).end();
     return;
   }
-  const state = url.searchParams.get("state");
-  const code = url.searchParams.get("code");
+  if (url.pathname !== CHEMIN_RETOUR_OAUTH) return send(res, 404, { erreur: "Route inconnue" });
+
+  // Retour de Google : toutes les vérifications AVANT le moindre appel à Google
+  // et avant toute modification ou révocation de jeton. Refus → message fixe.
+  const verification = oauthStates.consommer(url.searchParams.get("state"), {
+    nonce: auth.lireCookie(req.headers.cookie, nomCookieOauth({ https: session.https })),
+    redirectUri: adresseRetourGoogle(ecoute),
+  });
+  if (!verification.ok) {
+    console.warn(`[google] retour de connexion refusé : ${verification.motif}.`);
+    return pageRetourGoogle(res, "Lien de connexion expiré ou invalide. Recommencez depuis Jurgenita.", session.https);
+  }
   // V-20 : messages fixes ; rien de ce qui arrive dans l'adresse (error,
   // error_description…) ni du texte des erreurs de Google n'est affiché.
+  const code = url.searchParams.get("code");
   let message = "Votre compte Google est connecté. Vous pouvez fermer cet onglet.";
-  const donnees = oauthStates.take(state);
-  if (!donnees) message = "Lien de connexion expiré. Recommencez depuis Jurgenita.";
-  else if (!code) message = url.searchParams.get("error") === "access_denied" ? "Connexion annulée : l'accès n'a pas été autorisé." : "Connexion Google interrompue. Recommencez depuis Jurgenita.";
+  if (!code) message = url.searchParams.get("error") === "access_denied" ? "Connexion annulée : l'accès n'a pas été autorisé." : "Connexion Google interrompue. Recommencez depuis Jurgenita.";
   else {
-    try { await google.handleCallback(code, GOOGLE_REDIRECT, donnees.verifier); }
+    try { await google.handleCallback(code, verification.redirectUri, verification.verifier); }
     catch (err) {
       console.error(`[google] connexion échouée : ${safeForLog(err)}`); // journal masqué (V-17)
       message = err.delaiDepasse ? "Google n'a pas répondu à temps. Réessayez dans un instant."
@@ -401,8 +440,7 @@ async function handleAuth(req, res, url) {
           : "Échec de la connexion Google. Le détail est dans le journal de Jurgenita.";
     }
   }
-  res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
-  res.end(`<!doctype html><meta charset="utf-8"><title>Jurgenita</title><body style="background:#05080f;color:#e6f1ff;font:16px system-ui;display:grid;place-items:center;height:100vh;margin:0"><div style="text-align:center"><p>${message.replace(/[<>&]/g, "")}</p><p><a style="color:#4fd8ff" href="/">Retour à Jurgenita</a></p></div>`);
+  pageRetourGoogle(res, message, session.https);
 }
 
 function serveFile(res, file) {
@@ -486,8 +524,12 @@ async function connexion(req, res, session) {
 }
 
 function deconnexion(res, session) {
-  if (session.id) sessions.supprimer(session.id);
-  return send(res, 200, { ok: true }, { "set-cookie": auth.cookieEffacement({ https: session.https }), "cache-control": "no-store" });
+  if (session.id) {
+    // V-20 : les connexions Google lancées par cette session ne peuvent plus aboutir.
+    if (typeof session.id === "string") oauthStates.supprimerSession(auth.empreinteSession(session.id));
+    sessions.supprimer(session.id);
+  }
+  return send(res, 200, { ok: true }, { "set-cookie": [auth.cookieEffacement({ https: session.https }), cookieOauthEffacement({ https: session.https })], "cache-control": "no-store" });
 }
 
 // Accès refusé faute de session : JSON pour l'API, page de connexion pour une navigation.
@@ -539,7 +581,9 @@ const traiter = (ecoute) => async (req, res) => {
     // n'est donné qu'à l'administrateur.
     if (store.indisponibilite() && (url.pathname.startsWith("/api/") || url.pathname.startsWith("/auth/"))) {
       if (route === "GET /api/status") return send(res, 200, estAdmin ? { mode: LIVE ? "live" : "demo", indisponible: store.indisponibilite() } : { disponible: false });
-      return send(res, 503, { erreur: estAdmin ? `Données indisponibles : ${store.indisponibilite()}` : "Service momentanément indisponible." }, { "retry-after": "60" });
+      // V-20 : un retour de Google refusé ici efface aussi le cookie temporaire de connexion.
+      const effacement = url.pathname === CHEMIN_RETOUR_OAUTH ? { "set-cookie": cookieOauthEffacement({ https: session.https }) } : {};
+      return send(res, 503, { erreur: estAdmin ? `Données indisponibles : ${store.indisponibilite()}` : "Service momentanément indisponible." }, { "retry-after": "60", ...effacement });
     }
     // Pendant une maintenance, toute demande qui modifie est refusée AVANT le
     // moindre effet (suppression de marque, accès, appels externes…).
@@ -550,7 +594,7 @@ const traiter = (ecoute) => async (req, res) => {
     if (route === "GET /api/status" && !estAdmin) return send(res, 200, { disponible: true });
 
     // 8-9. Corps de la requête, puis traitement.
-    if (url.pathname.startsWith("/auth/google")) return await handleAuth(req, res, url);
+    if (url.pathname.startsWith("/auth/google")) return await handleAuth(req, res, url, session, ecoute);
     if (url.pathname.startsWith("/api/validation/")) return await handleValidation(req, res, url);
     if (url.pathname.startsWith("/validation/")) return serveFile(res, path.join(PUBLIC_DIR, "validation.html"));
     if (!url.pathname.startsWith("/api/")) {

@@ -342,15 +342,17 @@ test("V-20 : mauvais verifier ou verifier absent → refus, jeton enregistré in
 
 test("V-20 : state inconnu, réutilisé ou expiré → refusé ; il porte le verifier", () => {
   let t = 0;
-  const etats = oauthStates.createStateStore({ ttlMs: 1000, now: () => t });
-  const s = etats.create({ verifier: "v".repeat(43) });
-  assert.deepEqual(etats.take(s), { verifier: "v".repeat(43) });
-  assert.equal(etats.take(s), null, "usage unique");
-  assert.equal(etats.take("inconnu"), null);
-  assert.equal(etats.take(undefined), null);
-  const vieux = etats.create({ verifier: "w".repeat(43) });
+  const session = "b".repeat(64);
+  const etats = oauthStates.createStateStore({ ttlMs: 1000, now: () => t, sessionValide: (e) => e === session });
+  const ouvrir = (v) => etats.ouvrir({ verifier: v.repeat(43), session, redirectUri: URI });
+  const s = ouvrir("v");
+  assert.deepEqual(etats.consommer(s.state, { nonce: s.nonce, redirectUri: URI }), { ok: true, verifier: "v".repeat(43), redirectUri: URI });
+  assert.equal(etats.consommer(s.state, { nonce: s.nonce, redirectUri: URI }).ok, false, "usage unique");
+  assert.equal(etats.consommer("inconnu", { nonce: s.nonce, redirectUri: URI }).ok, false);
+  assert.equal(etats.consommer(undefined, { nonce: s.nonce, redirectUri: URI }).ok, false);
+  const vieux = ouvrir("w");
   t = 2000;
-  assert.equal(etats.take(vieux), null, "expiré");
+  assert.equal(etats.consommer(vieux.state, { nonce: vieux.nonce, redirectUri: URI }).ok, false, "expiré");
 });
 
 test("V-20 : reconnexion au même compte → nouveau jeton écrit, ancien jamais révoqué (la révocation retirerait aussi le nouveau)", async () => {
@@ -482,12 +484,15 @@ test("V-20 : serveur réel — PKCE dans la redirection, erreurs OAuth affichée
     assert.equal(adresse.searchParams.get("code_challenge_method"), "S256");
     assert.match(adresse.searchParams.get("code_challenge"), /^[A-Za-z0-9_-]{43}$/);
     const state = adresse.searchParams.get("state");
+    // V-20 (Lot 2b-2a) : le retour exige le cookie temporaire posé au lancement.
+    const nonce = /(?:^|\s)jurgenita_oauth=([^;]+)/.exec(debut.headers.getSetCookie().join("\n"))?.[1];
+    const avecCookie = { headers: { cookie: `jurgenita_oauth=${nonce}` } };
 
     const INJECTION = "Votre-compte-est-suspendu-appelez-le-0800";
-    const r1 = await (await realFetch(`${base}/auth/google/callback?state=${state}&error=${INJECTION}&error_description=${INJECTION}`)).text();
+    const r1 = await (await realFetch(`${base}/auth/google/callback?state=${state}&error=${INJECTION}&error_description=${INJECTION}`, avecCookie)).text();
     assert.match(r1, /Connexion Google interrompue/);
     assert.ok(!r1.includes(INJECTION), "paramètre error jamais affiché");
-    const r2 = await (await realFetch(`${base}/auth/google/callback?state=${state}&error=access_denied`)).text();
+    const r2 = await (await realFetch(`${base}/auth/google/callback?state=${state}&error=access_denied`, avecCookie)).text();
     assert.match(r2, /Lien de connexion expiré/, "state à usage unique");
     const r3 = await (await realFetch(`${base}/auth/google/callback?state=fabrique&code=x`)).text();
     assert.match(r3, /Lien de connexion expiré/, "state inconnu");

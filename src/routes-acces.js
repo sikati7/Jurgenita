@@ -7,7 +7,9 @@
 //   navigateur depuis son propre site : le cookie de session (SameSite=Strict)
 //   n'y est pas envoyé. La connexion ne peut être LANCÉE que par
 //   l'administrateur (/auth/google), et le retour n'est accepté qu'avec un
-//   « state » créé par ce lancement (usage unique, 10 min, PKCE) ;
+//   « state » créé par ce lancement (usage unique, 10 min, PKCE), le cookie
+//   temporaire de ce lancement (SameSite=Lax), une session initiatrice encore
+//   valable et la même adresse de retour (V-20, Lot 2b-2a) ;
 // - administrateur : tout le reste. Une route absente de ce classement est
 //   réservée à l'administrateur par défaut.
 //

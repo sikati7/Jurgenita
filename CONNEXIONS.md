@@ -45,6 +45,22 @@ Jurgenita lit les mails des 3 derniers jours (hors promotions et réseaux sociau
 5. Relancez Jurgenita, puis dans **Profil → Connexions**, cliquez sur **Connecter mon compte Google**.
    - Google affiche « Cette application n'a pas été validée ». C'est normal, c'est votre propre application. Cliquez sur **Paramètres avancés → Accéder à Jurgenita**, puis autorisez.
 
+**Sécurité de la connexion Google** : seule une session administrateur ouverte peut lancer la connexion. Jurgenita la lie à cette session et à un cookie temporaire (`jurgenita_oauth`, ou `__Secure-jurgenita_oauth` en HTTPS : `HttpOnly`, `SameSite=Lax`, limité à l'adresse de retour, 10 minutes). Le retour de Google est refusé, **sans aucun appel à Google et sans toucher au jeton enregistré**, si :
+
+- le cookie manque ou ne correspond pas ;
+- la session a été fermée, a expiré, ou le secret administrateur a été renouvelé ;
+- plus de 10 minutes se sont écoulées, ou le lien a déjà servi ;
+- le retour n'arrive pas par le même point d'écoute que le lancement.
+
+La page affiche alors « Lien de connexion expiré ou invalide » ; le motif est noté dans le journal de Jurgenita. Recommencez depuis **Profil → Connexions**, dans le même navigateur. Lancer une nouvelle connexion annule la précédente.
+
+**Hébergement derrière un reverse proxy** : Google renvoie le navigateur vers l'adresse de retour du point d'écoute utilisé :
+
+- en local : `http://127.0.0.1:<port>/auth/google/callback` (comme avant) ;
+- par le reverse proxy : `<JURGENITA_URL_PUBLIQUE>/auth/google/callback`, par exemple `https://jurgenita.mon-agence.fr/auth/google/callback`. Elle vient uniquement de `JURGENITA_URL_PUBLIQUE`, jamais de l'en-tête `Host`.
+
+Un ID client de type « Application de bureau » n'accepte que les adresses locales. Pour connecter Google depuis l'adresse publique, créez un ID client de type **Application Web**. Ajoutez dans **URI de redirection autorisés** l'adresse publique ci-dessus, et l'adresse locale si vous l'utilisez aussi (par exemple `http://127.0.0.1:3000/auth/google/callback`). Sans cette déclaration, Google refuse la connexion (`redirect_uri_mismatch`).
+
 **Bon à savoir** : tant que l'application est « En test », Google coupe l'accès au bout de 7 jours. Pour éviter de reconnecter chaque semaine, ouvrez l'écran de consentement et cliquez sur **Publier l'application**. Pour un usage personnel, aucune validation de Google n'est nécessaire.
 
 ---
