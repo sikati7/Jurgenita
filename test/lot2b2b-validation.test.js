@@ -745,6 +745,15 @@ test("concurrence V-07 (déterministe) : décision / révocation / suppression d
     const dossier = ${JSON.stringify(path.join(secrets, "brands"))} + path.sep;
     const acces = (p) => String(p).startsWith(dossier) && String(p).endsWith(".json");
     const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+    // Attente du point de concurrence lui-même (et non d'une durée fixe) :
+    // déterministe quelle que soit la vitesse de la machine.
+    const atteindre = async (marque) => {
+      const limite = Date.now() + 10000;
+      while (!journal.includes(marque)) {
+        if (Date.now() > limite) throw new Error("point de concurrence jamais atteint : " + marque);
+        await pause(5);
+      }
+    };
     const vraiRename = fs.promises.rename.bind(fs.promises);
     const vraiUnlink = fs.promises.unlink.bind(fs.promises);
     fs.promises.rename = async (a, b) => {
@@ -766,7 +775,7 @@ test("concurrence V-07 (déterministe) : décision / révocation / suppression d
     let { jeton } = await brands.genererLienValidation("kora");
     journal.length = 0;
     const rev = brands.revoquerLienValidation("kora");
-    await pause(100);
+    await atteindre("ecriture-acces:debut");
     out.ancienneVerification = brands.marqueDuLienValidation(jeton)?.id ?? null; // fenêtre de l'ancien code
     journal.push("decision:demandee");
     const d1 = decision("kora", jeton, "decision");
@@ -783,7 +792,7 @@ test("concurrence V-07 (déterministe) : décision / révocation / suppression d
     ({ jeton } = await brands.genererLienValidation("kora"));
     journal.length = 0;
     const gen = brands.genererLienValidation("kora");
-    await pause(100);
+    await atteindre("ecriture-acces:debut");
     journal.push("decision:demandee");
     const d3 = decision("kora", jeton, "decision");
     const nouveau = await gen;
@@ -794,7 +803,7 @@ test("concurrence V-07 (déterministe) : décision / révocation / suppression d
     ({ jeton } = await brands.genererLienValidation(m.id));
     journal.length = 0;
     const sup = brands.remove(m.id);
-    await pause(100);
+    await atteindre("effacement-acces:debut");
     journal.push("decision:demandee");
     const d4 = decision(m.id, jeton, "decision");
     await sup;
