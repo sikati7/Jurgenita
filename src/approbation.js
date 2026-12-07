@@ -49,7 +49,16 @@ export const statutApresRetrait = (approbation) => (approbation?.par === "agence
 //   approuvé, retire l'approbation ;
 // - une modification qui ne change pas l'empreinte ne retire rien.
 export function appliquerChangements(item, changes) {
-  const { approbation: _ignore, ...demande } = changes || {};
+  // `decision_client` (V-07) n'est posé que par l'espace de validation du client.
+  const { approbation: _ignore, decision_client: _ignore2, ...demande } = changes || {};
+  const resultat = changementsApprobation(item, demande);
+  // Envoi (ou renvoi, après un retrait d'approbation V-08) au client.
+  const nouveauCycle = (resultat.statut ?? item.statut) === "en validation" && item.statut !== "en validation";
+  // Nouvel envoi au client : la décision du cycle précédent ne le représente plus.
+  return nouveauCycle && item.decision_client ? { ...resultat, decision_client: null } : resultat;
+}
+
+function changementsApprobation(item, demande) {
   const apres = { ...item, ...demande };
   const valideAvant = approbationValide(item);
   if (demande.statut === "approuvé") {
@@ -66,4 +75,25 @@ export function appliquerChangements(item, changes) {
     approbation: null,
     erreur: "Contenu modifié après approbation : il doit être de nouveau approuvé avant publication.",
   };
+}
+
+// ---------------------------------------------------------------------------
+// Espace de validation du client (V-07, Lot 2b-2b)
+// ---------------------------------------------------------------------------
+
+// Image affichable dans l'espace du client : aucune, ou une adresse https.
+// Une image qui ne s'afficherait pas (http) ne peut être ni soumise au client
+// ni approuvée par lui : l'approbation porte sur l'adresse de l'image (empreinte).
+export const imageAffichable = (url) => url == null || url === "" || /^https:\/\/\S+$/.test(String(url));
+
+// Contenus que le client voit : ceux qui lui sont soumis, et ceux qui portent
+// SA décision, tant que leur état la reflète encore. Jamais un contenu approuvé
+// par l'agence seule ; jamais « modifs demandées » posé par l'agence.
+// (Données antérieures au Lot 2b-2b : une approbation `par: "client"` vaut décision du client.)
+export function visibleParClient(item) {
+  if (!item || typeof item !== "object") return false;
+  if (item.statut === "en validation") return true;
+  if (item.statut === "modifs demandées") return item.decision_client?.decision === "modifier";
+  if (item.statut === "approuvé" || item.statut === "publié") return item.approbation?.par === "client" && approbationValide(item);
+  return false;
 }

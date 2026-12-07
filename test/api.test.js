@@ -182,29 +182,49 @@ test("les accès d'une marque sont enregistrés sans jamais être renvoyés", as
 
 // ---------- Validation client et publication ----------
 
+// Espace du client (V-07) : jeton dans X-Validation, sans session administrateur.
+async function client(jeton, body) {
+  const res = await fetch(`${base}/api/validation`, {
+    method: body === undefined ? "GET" : "POST",
+    headers: { "x-jurgenita": "1", "x-validation": jeton, ...(body === undefined ? {} : { "content-type": "application/json" }) },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  return { status: res.status, body: await res.json(), headers: res.headers };
+}
+
 test("le client valide un contenu avec son lien secret", async () => {
   const { body: link } = await call("/api/brand/validation-link", {}, "POST", "kora");
-  const token = link.chemin.split("/")[2];
+  assert.match(link.chemin, /^\/validation#v1\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}$/, "jeton dans le fragment, jamais dans le chemin");
+  const token = link.chemin.split("#")[1];
   const page = await fetch(base + link.chemin);
   assert.equal(page.status, 200);
+  assert.equal(page.headers.get("cache-control"), "no-store");
   assert.match(await page.text(), /Validation des contenus/);
 
-  const { body } = await call(`/api/validation/${token}`);
+  const { body, headers } = await client(token);
+  assert.equal(headers.get("cache-control"), "no-store");
   assert.equal(body.marque, "Maison Kora");
   const pending = body.contenus.find((x) => x.statut === "en validation");
   assert.ok(pending);
 
-  assert.equal((await call(`/api/validation/${token}`, { id: pending.id, version: pending.version, decision: "supprimer" })).status, 400);
-  const ok = await call(`/api/validation/${token}`, { id: pending.id, version: pending.version, decision: "modifier", commentaire: "Plus de couleurs" });
+  assert.equal((await client(token, { id: pending.id, version: pending.version, decision: "supprimer" })).status, 400);
+  const ok = await client(token, { id: pending.id, version: pending.version, decision: "modifier", commentaire: "Plus de couleurs" });
   assert.equal(ok.body.statut, "modifs demandées");
-  assert.equal((await call(`/api/validation/${token}`, { id: pending.id, version: pending.version, decision: "approuver" })).status, 400, "une seule décision par passage en validation");
+  assert.equal((await client(token, { id: pending.id, version: pending.version, decision: "approuver" })).status, 400, "une seule décision par passage en validation");
   const item = (await call("/api/data/calendar", undefined, "GET", "kora")).body.find((x) => x.id === pending.id);
   assert.equal(item.commentaire_client, "Plus de couleurs");
+  assert.equal(item.decision_client.decision, "modifier", "décision du client enregistrée comme telle");
 });
 
 test("un lien de validation faux ne donne accès à rien", async () => {
-  assert.equal((await call("/api/validation/faux-jeton-de-validation-123")).status, 404);
-  assert.equal((await call("/api/validation/court")).status, 404);
+  for (const faux of ["faux-jeton-de-validation-123", "court", "", `v1.${"A".repeat(22)}.${"B".repeat(43)}`]) {
+    const r = await client(faux);
+    assert.equal(r.status, 401, faux);
+    assert.equal(r.body.erreur, "Lien invalide ou expiré");
+  }
+  // Anciens chemins : réponse générique 410.
+  assert.equal((await call("/api/validation/faux-jeton-de-validation-123")).status, 410);
+  assert.equal((await call("/api/validation/court")).status, 410);
 });
 
 test("seul un contenu approuvé peut partir, et jamais sans compte connecté", async () => {

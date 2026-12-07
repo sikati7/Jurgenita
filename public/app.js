@@ -644,6 +644,7 @@ const isoDay = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2,
 let calendarItems = [];
 
 async function renderCalendar() {
+  void majEtatLien(); // V-07 : état du lien de validation de la marque affichée
   const [items, drafts] = await Promise.all([api("/api/data/calendar"), api("/api/data/drafts")]);
   calendarItems = items;
   const start = new Date();
@@ -782,12 +783,38 @@ $("#cal-form").addEventListener("submit", async (e) => {
   renderCalendar();
 });
 
+// V-07 : lien de validation client. Un seul lien actif par marque ; il n'est
+// affiché qu'une fois, à sa création (seule son empreinte est enregistrée).
+const dateLien = (iso) => new Date(iso).toLocaleString("fr-FR", { day: "numeric", month: "long", year: "numeric", hour: "2-digit", minute: "2-digit" });
+function afficherEtatLien(e) {
+  $("#validation-etat").textContent = e.actif
+    ? `Lien de validation actif jusqu'au ${dateLien(e.expire_le)}.`
+    : e.expire ? `Le lien de validation a expiré le ${dateLien(e.expire_le)} : créez-en un nouveau pour le client.` : "Aucun lien de validation actif pour cette marque.";
+  $("#btn-validation-revoke").disabled = !e.actif;
+  state.lienActif = e.actif;
+}
+async function majEtatLien() {
+  try { afficherEtatLien(await api("/api/brand/validation-link")); } catch { $("#validation-etat").textContent = ""; }
+}
+
 $("#btn-validation-link").addEventListener("click", async () => {
+  if (state.lienActif && !confirm("Créer un nouveau lien ? L'ancien lien cessera immédiatement de fonctionner pour le client.")) return;
   try {
-    const { chemin } = await api("/api/brand/validation-link", {});
-    const url = `${location.origin}${chemin}`;
+    const r = await api("/api/brand/validation-link", {});
+    afficherEtatLien(r);
+    const url = r.adresse || `${location.origin}${r.chemin}`;
     await copy(url);
-    toast("Lien copié. Il ne fonctionne pour le client qu'une fois Jurgenita hébergée en ligne.");
+    toast(r.adresse
+      ? `Nouveau lien copié (valable jusqu'au ${dateLien(r.expire_le)}). Envoyez-le maintenant : il ne pourra plus être affiché.`
+      : `Nouveau lien copié (valable jusqu'au ${dateLien(r.expire_le)}). Il ne fonctionne pour le client qu'une fois Jurgenita hébergée en ligne, et ne pourra plus être affiché.`);
+  } catch (err) { toast(err.message); }
+});
+
+$("#btn-validation-revoke").addEventListener("click", async () => {
+  if (!confirm("Révoquer le lien de validation ? Le client ne pourra plus l'utiliser.")) return;
+  try {
+    afficherEtatLien(await api("/api/brand/validation-link/revoke", {}));
+    toast("Lien de validation révoqué.");
   } catch (err) { toast(err.message); }
 });
 

@@ -5,7 +5,7 @@
 // (V-03) : jamais à une marque choisie d'après sa position dans la liste.
 import fs from "node:fs";
 import path from "node:path";
-import { randomBytes } from "node:crypto";
+import * as liens from "./liens-validation.js";
 import * as store from "./store.js";
 import { COULEUR } from "./entrees.js";
 import {
@@ -134,8 +134,10 @@ const reported = new Set();
 // configurer un connecteur, à authentifier quoi que ce soit, ni à réécrire un
 // fichier, et il n'est jamais renvoyé par une réponse.
 const redactionCache = new Map();
-// V-17 : le jeton du lien de validation client donne accès à l'approbation
-// des contenus ; il est masqué dans toutes les sorties comme les autres accès.
+// V-17 : l'ancien jeton du lien de validation client (validation_token, en
+// clair, antérieur au Lot 2b-2b) reste masqué dans toutes les sorties tant
+// qu'il existe dans un fichier (il est effacé au prochain enregistrement).
+// Les nouveaux liens ne sont enregistrés que sous forme d'empreinte.
 const REDACTED_FIELDS = ["meta_token", "tiktok_token", "linkedin_token", "validation_token"];
 
 // Mis à jour uniquement après une lecture valide : fichier lu (on remplace)
@@ -242,9 +244,12 @@ async function readSecretsForUpdate(id) {
 }
 
 async function writeSecrets(id, value) {
+  // V-07 : l'ancien jeton de validation (en clair) n'est jamais réécrit ; il
+  // disparaît au premier enregistrement des accès de la marque.
+  const { validation_token: _ancienJeton, ...aEcrire } = value;
   try {
     await avantEcriture(); // dossier des secrets disparu : recréé et protégé d'abord (2b.4)
-    await writeJsonAtomicAsync(secretFile(id), value, { mode: 0o600, dirMode: 0o700 });
+    await writeJsonAtomicAsync(secretFile(id), aEcrire, { mode: 0o600, dirMode: 0o700 });
   } catch (err) {
     const refus = await refusPermanent(err, secretFile(id));
     if (refus) {
@@ -371,21 +376,85 @@ export function connectionStatus(id) {
   };
 }
 
-// Lien de validation donné au client : un jeton secret par marque.
-export async function validationToken(id) {
+// ---------------------------------------------------------------------------
+// Lien de validation donné au client (V-07, Lot 2b-2b) : un seul lien actif
+// par marque, enregistré dans son fichier d'accès SANS le secret (empreinte
+// SHA-256 seulement, voir liens-validation.js).
+// ---------------------------------------------------------------------------
+
+// Nouveau lien : remplace (révoque) le précédent. Renvoie le jeton, remis une
+// seule fois : il ne peut plus être relu ensuite.
+export async function genererLienValidation(id, { maintenant = Date.now() } = {}) {
+  refuserPendantMaintenance(); // V-12 : avant tout effet
   get(id);
   return updateSecrets(id, async () => {
     get(id); // revérifiée dans la file : la marque a pu être supprimée entre-temps (404, rien n'est écrit)
     const s = await readSecretsForUpdate(id);
-    if (!s.validation_token) {
-      s.validation_token = randomBytes(18).toString("base64url");
-      await writeSecrets(id, s);
-    }
-    return s.validation_token;
+    const { jeton, enregistrement } = liens.nouveauLien({ maintenant });
+    s.validation_lien = enregistrement;
+    await writeSecrets(id, s);
+    return { jeton, ...liens.etat(enregistrement, maintenant) };
   });
 }
 
-export function brandByValidationToken(token) {
-  if (!token || token.length < 20) return null;
-  return list().find((b) => readSecrets(b.id).validation_token === token) || null;
+// Révocation explicite. Renvoie vrai si un lien était enregistré.
+export async function revoquerLienValidation(id) {
+  refuserPendantMaintenance();
+  get(id);
+  return updateSecrets(id, async () => {
+    get(id);
+    const s = await readSecretsForUpdate(id);
+    const existait = Boolean(s.validation_lien || s.validation_token);
+    delete s.validation_lien;
+    await writeSecrets(id, s); // retire aussi un ancien validation_token
+    return existait;
+  });
+}
+
+// État du lien de la marque (aucun secret, aucune empreinte).
+export function etatLienValidation(id, maintenant = Date.now()) {
+  get(id);
+  return liens.etat(readSecrets(id).validation_lien, maintenant);
+}
+
+// Décision du client, sérialisée avec tout changement des accès de la marque
+// (nouveau lien, révocation, suppression de la marque, enregistrement des
+// accès) : elle s'exécute dans la MÊME file que ces opérations. Dans la file,
+// le lien est revérifié sur le fichier d'accès relu, puis `ecrire(marque)` est
+// appelée de façon synchrone (contrôles du contenu et écriture de la décision,
+// sans aucune attente). Garantie : une décision est soit entièrement écrite
+// avant qu'une révocation (ou un nouveau lien, ou la suppression) ne commence,
+// soit refusée (null) ; jamais écrite après. Un fichier d'accès illisible,
+// verrouillé ou absent refuse la décision, sans rien révéler.
+export async function sousLienValidation(id, jeton, ecrire, maintenant = () => Date.now()) {
+  const analyse = liens.analyser(jeton);
+  if (!analyse) return null;
+  return updateSecrets(id, async () => {
+    let s;
+    try {
+      s = await readSecretsForUpdate(id);
+    } catch {
+      return null;
+    }
+    // Après la dernière attente : plus rien ne s'intercale jusqu'à l'écriture.
+    const marque = list().find((b) => b.id === id);
+    if (!marque || !liens.correspond(s.validation_lien, analyse, maintenant())) return null;
+    const resultat = ecrire(marque);
+    if (resultat && typeof resultat.then === "function") throw new Error("La décision doit être écrite sans attente");
+    return resultat;
+  });
+}
+
+// Marque dont le lien correspond au jeton (actif, non expiré), ou null. Lecture
+// synchrone (contrôle d'accès des lectures et premier filtre des décisions ;
+// la décision elle-même est revérifiée dans la file : sousLienValidation). Un fichier d'accès illisible,
+// verrouillé ou supprimé (marque supprimée) ne donne accès à rien. Les
+// anciens jetons (validation_token) ne sont jamais acceptés.
+export function marqueDuLienValidation(jeton, maintenant = Date.now()) {
+  const analyse = liens.analyser(jeton);
+  if (!analyse) return null;
+  for (const b of list()) {
+    if (liens.correspond(readSecrets(b.id).validation_lien, analyse, maintenant)) return b;
+  }
+  return null;
 }

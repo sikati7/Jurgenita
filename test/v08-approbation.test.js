@@ -76,9 +76,14 @@ async function call(p, body, marque = "kora") {
 }
 const item = async (id, marque = "kora") => (await call("/api/data/calendar", undefined, marque)).body.find((x) => x.id === id);
 let lien;
+// Espace du client (V-07) : jeton dans l'en-tête X-Validation, sans session administrateur.
+async function client(jeton, body) {
+  const res = await realFetch(`${base}/api/validation`, { method: body ? "POST" : "GET", headers: { "x-jurgenita": "1", "x-validation": jeton, ...(body ? { "content-type": "application/json" } : {}) }, body: body ? JSON.stringify(body) : undefined });
+  return { status: res.status, body: await res.json() };
+}
 async function validation() {
-  lien ??= (await call("/api/brand/validation-link", {})).body.chemin.split("/")[2];
-  return { get: async () => (await call(`/api/validation/${lien}`)).body, post: (b) => call(`/api/validation/${lien}`, b) };
+  lien ??= (await call("/api/brand/validation-link", {})).body.chemin.split("#")[1];
+  return { get: async () => (await client(lien)).body, post: (b) => client(lien, b) };
 }
 // Contenu créé puis envoyé au client ; renvoie son identifiant.
 async function enValidation(extra = {}) {

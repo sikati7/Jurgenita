@@ -10,6 +10,7 @@ import * as redaction from "./src/redact.js";
 import { createStateStore, cookieOauth, cookieOauthEffacement, nomCookieOauth, CHEMIN_RETOUR as CHEMIN_RETOUR_OAUTH } from "./src/oauth-states.js";
 import { safeForLog } from "./src/safe-error.js";
 import * as reseau from "./src/reseau.js";
+import * as liensValidation from "./src/liens-validation.js";
 
 // Les journaux masquent les secrets dès le démarrage, quel que soit le module qui écrit.
 redaction.installConsoleRedaction();
@@ -43,6 +44,13 @@ const confReseau = reseau.lireConfiguration();
     fs.writeSync(2, `\n  ✗ ${refus}\n\n`);
     process.exit(1);
   }
+}
+
+// V-07 : durée des liens de validation client (JURGENITA_VALIDATION_JOURS,
+// 1 à 90 jours, 30 par défaut). Valeur invalide → démarrage refusé.
+try { liensValidation.dureeJours(); } catch (err) {
+  fs.writeSync(2, `\n  ✗ ${err.message}\n    Jurgenita arrêtée.\n\n`);
+  process.exit(1);
 }
 
 const SECRET_ENV = [
@@ -207,7 +215,6 @@ async function buildReport(brand) {
   return { donnees: data, analyse: await brain.reportInsights(data, brand) };
 }
 
-const VALIDATION_VISIBLE = ["en validation", "modifs demandées", "approuvé", "publié"];
 
 const routes = {
   // Version complète réservée à l'administrateur (version publique minimale : voir le serveur).
@@ -234,7 +241,15 @@ const routes = {
     await brands.saveConfig(brand, body);
     return brands.connectionStatus(brand);
   },
-  "POST /api/brand/validation-link": async (body, brand) => ({ chemin: `/validation/${await brands.validationToken(brand)}` }),
+  // V-07 : lien de validation client. Générer remplace (révoque) le lien
+  // précédent ; le jeton n'est remis qu'ici, une seule fois (jamais relisible).
+  "GET /api/brand/validation-link": (body, brand) => brands.etatLienValidation(brand),
+  "POST /api/brand/validation-link": async (body, brand) => {
+    const { jeton, ...etat } = await brands.genererLienValidation(brand);
+    const chemin = `/validation#${jeton}`;
+    return { ...etat, chemin, adresse: confReseau.urlPublique ? `${confReseau.urlPublique}${chemin}` : null };
+  },
+  "POST /api/brand/validation-link/revoke": async (body, brand) => ({ revoque: await brands.revoquerLienValidation(brand), ...brands.etatLienValidation(brand) }),
   // V-14 : seuls les champs du profil, avec leurs types et tailles (clé inconnue → 400).
   "PUT /api/profile": (body, brand) => store.write("profile", { ...store.read("profile", brand), ...entrees.profil(body) }, brand),
 
@@ -285,7 +300,13 @@ const routes = {
     const item = sources.calendarItem(brand, id); // 409 si l'identifiant est en double
     if (!item) throw fail(404, "Contenu introuvable");
     // V-08 : approbation liée à la version approuvée (posée, conservée ou retirée ici seulement).
-    return sources.updateCalendarItem(brand, id, approbation.appliquerChangements(item, changes));
+    const aEnregistrer = approbation.appliquerChangements(item, changes);
+    // V-07 : un contenu soumis au client doit avoir une image qu'il peut voir (https ou aucune).
+    const apres = { ...item, ...aEnregistrer };
+    if (apres.statut === "en validation" && !approbation.imageAffichable(apres.image_url)) {
+      throw fail(400, "Pour être soumis au client, le visuel doit être une adresse https (ou être retiré) : sinon le client ne le verrait pas avant de l'approuver. Rien n'a été modifié.");
+    }
+    return sources.updateCalendarItem(brand, id, aEnregistrer);
   },
   "POST /api/calendar/delete": (body, brand) => (publisher.verifierModification(brand, body.id), sources.removeCalendarItem(brand, body.id), { ok: true }),
   "POST /api/calendar/publish": (body, brand) => publisher.publishNow(brand, body.id),
@@ -337,36 +358,97 @@ const routes = {
   },
 };
 
-// Espace de validation du client : accessible avec le seul lien secret.
-async function handleValidation(req, res, url) {
-  const token = url.pathname.split("/")[3];
-  const brand = brands.brandByValidationToken(token);
-  if (!brand) return send(res, 404, { erreur: "Lien de validation invalide" });
+// Espace de validation du client (V-07, Lot 2b-2b) : accessible avec le seul
+// lien de la marque (jeton dans l'en-tête X-Validation, lu UNIQUEMENT ici).
+const limiteurValidation = liensValidation.creerLimiteurValidation();
+const SANS_CACHE = { "cache-control": "no-store" };
+const refusLien = (res) => send(res, 401, { erreur: liensValidation.MESSAGE_REFUS }, SANS_CACHE);
+
+// Contenu tel que le client le voit (liste fermée de champs). `version` :
+// empreinte V-08 de ce qui est affiché ; la décision porte sur elle.
+const vueClient = (x) => ({
+  id: x.id, date: x.date, heure: x.heure, plateforme: x.plateforme, format: x.format, sujet: x.sujet, legende: x.legende,
+  image_url: x.image_url, statut: x.statut, commentaire_client: x.decision_client || x.approbation?.par === "client" ? x.commentaire_client : undefined,
+  version: approbation.empreinte(x),
+});
+
+async function handleValidation(req, res, url, client) {
+  // Anciens liens (/api/validation/<jeton>) : réponse générique, sans rien vérifier.
+  if (url.pathname !== "/api/validation") return send(res, 410, { erreur: liensValidation.MESSAGE_REFUS }, SANS_CACHE);
+  if (req.method !== "GET" && req.method !== "POST") return send(res, 405, { erreur: "Méthode non autorisée pour cette route" }, { allow: "GET, POST", ...SANS_CACHE });
+  const admis = limiteurValidation.entrer(client);
+  if (!admis.ok) return send(res, 429, { erreur: "Trop de requêtes. Réessayez dans un instant." }, { "retry-after": String(admis.retryAfterS), ...SANS_CACHE });
+  const jeton = req.headers["x-validation"];
+  const marque = brands.marqueDuLienValidation(jeton);
+  if (!marque) { limiteurValidation.invalide(client); return refusLien(res); }
   if (req.method === "GET") {
-    return send(res, 200, {
-      marque: brand.nom,
-      contenus: sources.calendar(brand.id).filter((x) => VALIDATION_VISIBLE.includes(x.statut))
-        .map((x) => ({ id: x.id, date: x.date, heure: x.heure, plateforme: x.plateforme, format: x.format, sujet: x.sujet, legende: x.legende, image_url: x.image_url, statut: x.statut, commentaire_client: x.commentaire_client, version: approbation.empreinte(x) })),
-    });
+    return send(res, 200, { marque: marque.nom, contenus: sources.calendar(marque.id).filter(approbation.visibleParClient).map(vueClient) }, SANS_CACHE);
   }
   const body = await readBody(req);
-  const item = sources.calendarItem(brand.id, body.id); // 409 si l'identifiant est en double
-  if (!item || item.statut !== "en validation") return send(res, 400, { erreur: "Ce contenu n'attend pas de validation" });
-  if (!["approuver", "modifier"].includes(body.decision)) return send(res, 400, { erreur: "Décision inconnue" });
+  // Après la lecture du corps : la décision s'exécute dans la file des accès de
+  // la marque (brands.sousLienValidation), la même que le nouveau lien, la
+  // révocation et la suppression de la marque. Le lien y est revérifié, puis
+  // tout ce qui suit est synchrone jusqu'à l'écriture : la décision est écrite
+  // entièrement avant une révocation, ou refusée après elle.
+  const resultat = await brands.sousLienValidation(marque.id, jeton, (m) => decisionClient(m, body));
+  if (!resultat) return refusLien(res);
+  if (resultat.notification) {
+    // V-15 : la notification part sans être attendue. Telegram lent ou bloqué ne
+    // retarde jamais la réponse au client (la décision est déjà enregistrée).
+    void notify(resultat.notification);
+  }
+  return send(res, resultat.status, resultat.corps, SANS_CACHE);
+}
+
+// Contrôles et écriture d'une décision du client. SYNCHRONE (aucune attente) :
+// appelée dans la file des accès de la marque, après la revérification du lien.
+function decisionClient(marque, body) {
+  const refus = (status, erreur) => ({ status, corps: { erreur } });
+  // Erreurs de stockage (identifiant en double → 409, fichier verrouillé…) :
+  // remontées au gestionnaire d'erreurs commun, rien n'est écrit.
+  const item = sources.calendarItem(marque.id, body.id);
+  if (!item || item.statut !== "en validation") return refus(400, "Ce contenu n'attend pas de validation");
+  if (!["approuver", "modifier"].includes(body.decision)) return refus(400, "Décision inconnue");
   // V-08 : la décision porte sur la version affichée au client ; si le contenu a changé depuis, rien n'est enregistré.
   if (typeof body.version !== "string" || body.version !== approbation.empreinte(item)) {
-    return send(res, 409, { erreur: "Ce contenu a été modifié depuis son affichage : rechargez la page pour voir la version actuelle avant de décider." });
+    return refus(409, "Ce contenu a été modifié depuis son affichage : rechargez la page pour voir la version actuelle avant de décider.");
+  }
+  // V-07 : une image que le client ne peut pas voir ne peut pas être approuvée.
+  if (body.decision === "approuver" && !approbation.imageAffichable(item.image_url)) {
+    return refus(409, "Ce contenu ne peut pas être approuvé : son visuel ne peut pas être affiché. Demandez une modification à votre agence.");
   }
   const commentaire = String(body.commentaire || "").slice(0, 2000);
-  const updated = sources.updateCalendarItem(brand.id, item.id, {
-    statut: body.decision === "approuver" ? "approuvé" : "modifs demandées",
-    approbation: body.decision === "approuver" ? approbation.nouvelleApprobation(item, "client") : null,
+  const decision = body.decision === "approuver" ? "approuver" : "modifier";
+  const updated = sources.updateCalendarItem(marque.id, item.id, {
+    statut: decision === "approuver" ? "approuvé" : "modifs demandées",
+    approbation: decision === "approuver" ? approbation.nouvelleApprobation(item, "client") : null,
+    decision_client: { decision, le: new Date().toISOString() },
     commentaire_client: commentaire,
   });
-  // V-15 : la notification part sans être attendue. Telegram lent ou bloqué ne
-  // retarde jamais la réponse au client (la décision est déjà enregistrée).
-  void notify(`${body.decision === "approuver" ? "👍" : "✏️"} ${brand.nom} — le client a ${body.decision === "approuver" ? "approuvé" : "demandé des modifications sur"} « ${item.sujet} »${commentaire ? `\n« ${commentaire} »` : ""}`);
-  return send(res, 200, { ok: true, statut: updated.statut });
+  return {
+    status: 200,
+    corps: { ok: true, statut: updated.statut },
+    notification: `${decision === "approuver" ? "👍" : "✏️"} ${marque.nom} — le client a ${decision === "approuver" ? "approuvé" : "demandé des modifications sur"} « ${item.sujet} »${commentaire ? `\n« ${commentaire} »` : ""}`,
+  };
+}
+
+// Page de l'espace de validation (le jeton est dans le fragment, jamais reçu ici).
+// CSP propre à cette page (l'interface administrateur garde la sienne) : aucun
+// script ni style en ligne, scripts et styles de même origine seulement,
+// requêtes vers Jurgenita seulement (un script injecté ne pourrait envoyer le
+// jeton nulle part ailleurs), visuels en https seulement.
+const CSP_VALIDATION = [
+  "default-src 'none'", "script-src 'self'", "style-src 'self'", "img-src https:", "connect-src 'self'",
+  "base-uri 'none'", "form-action 'none'", "frame-ancestors 'none'",
+].join("; ");
+function pageValidation(res) {
+  res.writeHead(200, { "content-type": "text/html; charset=utf-8", "content-security-policy": CSP_VALIDATION, ...SANS_CACHE });
+  fs.createReadStream(path.join(PUBLIC_DIR, "validation.html")).pipe(res);
+}
+// Anciens liens (/validation/<jeton>) : page générique, sans rien vérifier.
+function ancienLienValidation(res) {
+  res.writeHead(410, { "content-type": "text/html; charset=utf-8", ...SANS_CACHE });
+  res.end(`<!doctype html><meta charset="utf-8"><meta name="robots" content="noindex"><title>Jurgenita</title><body style="background:#05080f;color:#e6f1ff;font:16px system-ui;display:grid;place-items:center;height:100vh;margin:0"><div style="text-align:center"><p>${liensValidation.MESSAGE_REFUS}.</p><p>Demandez un nouveau lien à votre agence.</p></div>`);
 }
 
 // Connexion Google (OAuth) : /auth/google redirige vers Google, qui revient sur le callback.
@@ -595,8 +677,9 @@ const traiter = (ecoute) => async (req, res) => {
 
     // 8-9. Corps de la requête, puis traitement.
     if (url.pathname.startsWith("/auth/google")) return await handleAuth(req, res, url, session, ecoute);
-    if (url.pathname.startsWith("/api/validation/")) return await handleValidation(req, res, url);
-    if (url.pathname.startsWith("/validation/")) return serveFile(res, path.join(PUBLIC_DIR, "validation.html"));
+    if (url.pathname === "/api/validation" || url.pathname.startsWith("/api/validation/")) return await handleValidation(req, res, url, session.client);
+    if (url.pathname === "/validation" || url.pathname === "/validation.html") return pageValidation(res);
+    if (url.pathname.startsWith("/validation/")) return ancienLienValidation(res);
     if (!url.pathname.startsWith("/api/")) {
       return serveFile(res, path.normalize(path.join(PUBLIC_DIR, url.pathname === "/" ? "index.html" : url.pathname)));
     }

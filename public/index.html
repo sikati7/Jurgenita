@@ -134,8 +134,12 @@
       <section class="view" id="view-calendrier">
         <div class="view-head">
           <h2>Calendrier éditorial</h2>
-          <button class="btn gold" id="btn-validation-link">🔗 Lien de validation pour le client</button>
+          <span class="actions-inline">
+            <button class="btn gold" id="btn-validation-link">🔗 Nouveau lien de validation pour le client</button>
+            <button class="btn" id="btn-validation-revoke" title="Le lien actuel cessera immédiatement de fonctionner">Révoquer le lien</button>
+          </span>
         </div>
+        <p class="muted" id="validation-etat" style="margin:-6px 0 10px"></p>
         <p class="muted" style="margin-bottom:14px">Circuit : idée → brouillon → <b>en validation</b> (le client approuve ou demande des modifs) → <b>approuvé</b> → publié automatiquement à l'heure prévue. Cliquez sur un contenu pour le modifier.</p>
         <form id="cal-form" class="panel form inline">
           <input type="date" id="cal-date" required>

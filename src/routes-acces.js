@@ -1,8 +1,10 @@
 // Classement des routes HTTP (Lot 2b-1).
 //
 // - publique : pages sans données, connexion, état de session, état minimal ;
-// - validation : espace du client, ouvert par le lien secret de la marque
-//   (inchangé dans ce lot) ;
+// - validation : espace du client (V-07, Lot 2b-2b). GET et POST
+//   /api/validation, avec le jeton du lien dans l'en-tête X-Validation (lu
+//   uniquement par cette route). Les anciens chemins /api/validation/<jeton>
+//   reçoivent une réponse générique 410 ;
 // - retour_oauth : retour de Google après autorisation. Google y renvoie le
 //   navigateur depuis son propre site : le cookie de session (SameSite=Strict)
 //   n'y est pas envoyé. La connexion ne peut être LANCÉE que par
@@ -24,7 +26,8 @@ export const ADMIN = "administrateur";
 // Fichiers de l'interface : aucune donnée, l'interface demande la connexion.
 const FICHIERS_PUBLICS = new Set([
   "/", "/index.html", "/app.js", "/edition.js", "/style.css", "/favicon.svg",
-  "/connexion.html", "/connexion.js", "/rapport.html", "/validation.html",
+  "/connexion.html", "/connexion.js", "/rapport.html", "/validation.html", "/validation",
+  "/validation.js", "/validation.css",
 ]);
 
 const API_PUBLIQUES = new Set([
@@ -37,8 +40,9 @@ const API_PUBLIQUES = new Set([
 export function classer(methodeBrute, chemin) {
   const methode = methodeBrute === "HEAD" ? "GET" : methodeBrute;
   if (API_PUBLIQUES.has(`${methode} ${chemin}`)) return PUBLIQUE;
-  if (chemin.startsWith("/api/validation/")) return VALIDATION;
-  if (methode === "GET" && /^\/validation\/[^/]*$/.test(chemin)) return PUBLIQUE; // page seule ; les données passent par /api/validation/
+  if (chemin === "/api/validation" || chemin.startsWith("/api/validation/")) return VALIDATION;
+  // Anciens liens /validation/<jeton> : page générique 410 (aucune donnée).
+  if (methode === "GET" && /^\/validation\/[^/]*$/.test(chemin)) return PUBLIQUE;
   if (methode === "GET" && chemin === "/auth/google/callback") return RETOUR_OAUTH;
   if (methode === "GET" && FICHIERS_PUBLICS.has(chemin)) return PUBLIQUE;
   return ADMIN;

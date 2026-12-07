@@ -224,11 +224,19 @@ test("V-17 : refus de la plateforme qui recopie le jeton → erreur enregistrée
 });
 
 test("V-17 : le jeton du lien de validation est masqué partout, y compris dans les chemins du journal", async () => {
-  const jeton = await brands.validationToken(BRAND);
-  assert.ok(jeton.length >= 20);
-  assert.ok(!redaction.redact(`lien : /validation/${jeton} et ${jeton}`).includes(jeton));
-  assert.equal(redaction.cheminPourJournal(`/api/validation/${jeton}`), "/api/validation/[masqué]");
-  assert.equal(redaction.cheminPourJournal(`/validation/${jeton}`), "/validation/[masqué]");
+  // V-07 : nouveau format (v1.<identifiant>.<secret>), masqué par sa forme.
+  const { jeton } = await brands.genererLienValidation(BRAND);
+  assert.match(jeton, /^v1\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}$/);
+  assert.ok(!redaction.redact(`lien : /validation#${jeton} et ${jeton}`).includes(jeton));
+  assert.ok(!redaction.redact(`X-Validation: ${jeton}`).includes(jeton.split(".")[2]), "secret masqué");
+  // Ancien jeton (validation_token en clair, antérieur au Lot 2b-2b) encore
+  // présent dans un fichier : toujours masqué, jusqu'à son effacement.
+  const fichier = path.join(secretsDir, "brands", `${BRAND}.json`);
+  const ancien = "ancienJetonFictifDeValidation123";
+  fs.writeFileSync(fichier, JSON.stringify({ ...JSON.parse(fs.readFileSync(fichier, "utf8")), validation_token: ancien }), { mode: 0o600 });
+  assert.ok(!redaction.redact(`lien : /validation/${ancien} et ${ancien}`).includes(ancien));
+  assert.equal(redaction.cheminPourJournal(`/api/validation/${ancien}`), "/api/validation/[masqué]");
+  assert.equal(redaction.cheminPourJournal(`/validation/${ancien}`), "/validation/[masqué]");
   // Un jeton inconnu (mal recopié, ancien) est masqué lui aussi.
   assert.equal(redaction.cheminPourJournal("/api/validation/jetonInconnuXYZ1234567890"), "/api/validation/[masqué]");
   assert.equal(redaction.cheminPourJournal("/api/calendar/update"), "/api/calendar/update");
@@ -381,11 +389,16 @@ test("V-15 : Telegram bloqué → la validation client répond immédiatement ; 
       return { status: res.status, body: await res.json() };
     };
     const lien = (await appel("/api/brand/validation-link", {}, "kora")).body.chemin;
-    const jeton = lien.split("/")[2];
-    const enAttente = (await appel(`/api/validation/${jeton}`)).body.contenus.find((x) => x.statut === "en validation");
+    const jeton = lien.split("#")[1];
+    // V-07 : espace du client, jeton dans X-Validation.
+    const client = async (corps) => {
+      const res = await realFetch(`${base}/api/validation`, { method: corps === undefined ? "GET" : "POST", headers: { "x-jurgenita": "1", "x-validation": jeton, ...(corps === undefined ? {} : { "content-type": "application/json" }) }, body: corps === undefined ? undefined : JSON.stringify(corps) });
+      return { status: res.status, body: await res.json() };
+    };
+    const enAttente = (await client()).body.contenus.find((x) => x.statut === "en validation");
     assert.ok(enAttente);
 
-    const { ms, r } = await chrono(() => appel(`/api/validation/${jeton}`, { id: enAttente.id, version: enAttente.version, decision: "approuver" }));
+    const { ms, r } = await chrono(() => client({ id: enAttente.id, version: enAttente.version, decision: "approuver" }));
     assert.equal(r.status, 200);
     assert.equal(r.body.statut, "approuvé");
     assert.ok(ms < 1500, `réponse sans attendre Telegram (${ms} ms)`);

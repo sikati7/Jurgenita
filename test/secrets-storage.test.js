@@ -136,17 +136,17 @@ test("marques : un fichier illisible n'est jamais écrasé, les autres marques f
     for (const [nom, action] of [
       ["saveConfig", () => brands.saveConfig("kora", { tiktok_token: "nouveau-jeton" })],
       ["saveConfig vide", () => brands.saveConfig("kora", {})],
-      ["validationToken", () => brands.validationToken("kora")],
+      ["validationToken", () => brands.genererLienValidation("kora")],
     ]) {
       try { await action(); out[nom] = "accepté"; } catch (e) { out[nom] = [e.status, e.name]; }
     }
     out.inchange = fs.readFileSync(file, "utf8") === avant;
-    out.parJeton = brands.brandByValidationToken("x".repeat(24));
+    out.parJeton = brands.marqueDuLienValidation("v1." + "x".repeat(22) + "." + "y".repeat(43));
     // 3. L'autre marque n'est pas touchée.
     await brands.saveConfig("resto-afrik", { linkedin_token: "jeton-factice-resto", linkedin_org_id: "7" });
     out.autre = brands.connectionStatus("resto-afrik");
-    const lien = await brands.validationToken("resto-afrik");
-    out.lienAutre = brands.brandByValidationToken(lien)?.id;
+    const { jeton: lien } = await brands.genererLienValidation("resto-afrik");
+    out.lienAutre = brands.marqueDuLienValidation(lien)?.id;
     out.sante = brands.secretsHealth();
     process.stdout.write(JSON.stringify(out));
   `;

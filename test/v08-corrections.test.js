@@ -157,6 +157,11 @@ const appel = (url) => async (p, body, marque = "kora") => {
   const res = await realFetch(url + p, { method: body ? "POST" : "GET", headers: { "x-jurgenita": "1", cookie: cookiePour(url), "x-marque": marque, ...(body ? { "content-type": "application/json" } : {}) }, body: body ? JSON.stringify(body) : undefined });
   return { status: res.status, body: await res.json() };
 };
+// Espace du client (V-07) : jeton dans X-Validation, sans session administrateur.
+const clientValidation = (url) => async (jeton, body) => {
+  const res = await realFetch(`${url}/api/validation`, { method: body ? "POST" : "GET", headers: { "x-jurgenita": "1", "x-validation": jeton, ...(body ? { "content-type": "application/json" } : {}) }, body: body ? JSON.stringify(body) : undefined });
+  return { status: res.status, body: await res.json() };
+};
 const demain = () => { const d = new Date(Date.now() + 86400000); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
 
 test("P-2 (3) : requêtes API forgées avec un identifiant imposé → identifiants générés, aucun doublon, aucune modification d'un autre contenu", async () => {
@@ -202,12 +207,12 @@ test("(4) décision client « modifier » avec une empreinte périmée → 409, 
   const { server, url } = demarrer(runtime, "modifier");
   try {
     const call = appel(await url);
-    const lien = (await call("/api/brand/validation-link", {})).body.chemin.split("/")[2];
+    const lien = (await call("/api/brand/validation-link", {})).body.chemin.split("#")[1];
     const { body: c } = await call("/api/calendar", { date: demain(), plateforme: "Instagram", format: "Photo", sujet: "S", legende: "A", image_url: "https://img.example/a.jpg" });
     await call("/api/calendar/update", { id: c.id, statut: "en validation" });
-    const vue = (await call(`/api/validation/${lien}`)).body.contenus.find((x) => x.id === c.id);
+    const vue = (await clientValidation(await url)(lien)).body.contenus.find((x) => x.id === c.id);
     await call("/api/calendar/update", { id: c.id, legende: "B" });
-    const r = await call(`/api/validation/${lien}`, { id: c.id, version: vue.version, decision: "modifier", commentaire: "Sur l'ancienne version" });
+    const r = await clientValidation(await url)(lien, { id: c.id, version: vue.version, decision: "modifier", commentaire: "Sur l'ancienne version" });
     assert.equal(r.status, 409);
     const x = (await call("/api/data/calendar")).body.find((i) => i.id === c.id);
     assert.equal(x.statut, "en validation");
@@ -224,11 +229,11 @@ test("(5) l'approbation persiste après un redémarrage du serveur", async () =>
   let approbation;
   try {
     const call = appel(await url);
-    const lien = (await call("/api/brand/validation-link", {})).body.chemin.split("/")[2];
+    const lien = (await call("/api/brand/validation-link", {})).body.chemin.split("#")[1];
     ({ body: { id } } = await call("/api/calendar", { date: demain(), plateforme: "Facebook", format: "Post", sujet: "Persistance", legende: "P" }));
     await call("/api/calendar/update", { id, statut: "en validation" });
-    const vue = (await call(`/api/validation/${lien}`)).body.contenus.find((x) => x.id === id);
-    assert.equal((await call(`/api/validation/${lien}`, { id, version: vue.version, decision: "approuver" })).status, 200);
+    const vue = (await clientValidation(await url)(lien)).body.contenus.find((x) => x.id === id);
+    assert.equal((await clientValidation(await url)(lien, { id, version: vue.version, decision: "approuver" })).status, 200);
     approbation = (await call("/api/data/calendar")).body.find((x) => x.id === id).approbation;
   } finally {
     server.kill();

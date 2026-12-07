@@ -15,6 +15,8 @@ const PATTERNS = [
   [/\b(Bearer|OAuth)\s+[A-Za-z0-9._~+/=-]{8,}/g, (_, type) => `${type} ${MASK}`],
   // Cookie de session administrateur (Lot 2b-1)
   [/\b((?:__Host-)?jurgenita_session)=[^;\s"'<>]+/g, (_, name) => `${name}=${MASK}`],
+  // Jeton de lien de validation client (V-07) : v1.<identifiant>.<secret>
+  [/\bv1\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}\b/g, MASK],
   // Clés Anthropic
   [/\bsk-ant-[A-Za-z0-9_-]{8,}/g, MASK],
   // Jeton de bot Telegram, seul ou dans l'adresse de l'API (bot123456:ABC…)

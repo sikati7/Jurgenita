@@ -402,8 +402,13 @@ test("routes : classement explicite, toute route non classée réservée à l'ad
     assert.equal(acces.classer(m, p), acces.ADMIN, `${m} ${p}`);
   }
   for (const p of ["/", "/index.html", "/app.js", "/style.css", "/connexion.html", "/connexion.js", "/validation/jeton"]) assert.equal(acces.classer("GET", p), acces.PUBLIQUE, p);
-  assert.equal(acces.classer("GET", "/api/validation/jeton"), acces.VALIDATION);
-  assert.equal(acces.classer("POST", "/api/validation/jeton"), acces.VALIDATION);
+  assert.equal(acces.classer("GET", "/api/validation/jeton"), acces.VALIDATION, "ancien chemin : 410 générique");
+  assert.equal(acces.classer("POST", "/api/validation/jeton"), acces.VALIDATION, "ancien chemin : 410 générique");
+  // V-07 (Lot 2b-2b) : routes fixes de l'espace du client.
+  assert.equal(acces.classer("GET", "/api/validation"), acces.VALIDATION);
+  assert.equal(acces.classer("POST", "/api/validation"), acces.VALIDATION);
+  assert.equal(acces.classer("GET", "/validation"), acces.PUBLIQUE);
+  assert.equal(acces.classer("POST", "/validation"), acces.ADMIN);
   assert.equal(acces.classer("GET", "/auth/google/callback"), acces.RETOUR_OAUTH);
 });
 
@@ -516,17 +521,22 @@ test("serveur : routes publiques, état public sans fuite, validation client et 
   const s = lancer("publiques");
   try {
     const base = await s.pret;
-    for (const p of ["/", "/index.html", "/app.js", "/style.css", "/connexion.html", "/connexion.js", "/rapport.html", "/validation/xyz"]) {
+    for (const p of ["/", "/index.html", "/app.js", "/style.css", "/connexion.html", "/connexion.js", "/rapport.html", "/validation"]) {
       assert.equal((await requete(base, "GET", p)).status, 200, p);
     }
+    // V-07 : ancien lien /validation/<jeton> → page générique 410, sans donnée.
+    const ancienne = await requete(base, "GET", "/validation/xyz");
+    assert.equal(ancienne.status, 410);
+    assert.match(ancienne.texte, /Lien invalide ou expiré/);
     const statut = await requete(base, "GET", "/api/status", { headers: H });
     assert.equal(statut.status, 200);
     assert.deepEqual(statut.json, { disponible: true }, "aucun nom de marque, chemin, connexion ni détail");
     for (const fuite of ["Resto-Afrik", "Kora", "secrets", "gmail", "telegram", "protection"]) assert.ok(!statut.texte.includes(fuite), fuite);
     assert.deepEqual((await requete(base, "GET", "/api/session", { headers: H })).json, { authentifie: false });
     assert.equal((await requete(base, "POST", "/api/deconnexion", { headers: H, corps: {} })).status, 200, "déconnexion sans session : sans effet");
-    // Validation client : inchangée dans ce lot (lien secret, aucune session).
-    assert.equal((await requete(base, "GET", "/api/validation/faux-jeton-de-validation-123", { headers: H })).status, 404);
+    // Validation client (V-07) : lien secret dans X-Validation, aucune session ; anciens chemins : 410.
+    assert.equal((await requete(base, "GET", "/api/validation/faux-jeton-de-validation-123", { headers: H })).status, 410);
+    assert.equal((await requete(base, "GET", "/api/validation", { headers: { ...H, "x-validation": "faux-jeton-de-validation-123" } })).status, 401);
     // Retour Google : accessible sans cookie (Google y renvoie le navigateur), mais seul un state créé par l'administrateur est accepté.
     const retour = await requete(base, "GET", "/auth/google/callback?state=fabrique&code=x");
     assert.equal(retour.status, 200);
@@ -1253,7 +1263,7 @@ test("serveur : données indisponibles (V-12) → motif réservé à l'administr
   try {
     const base = await s.pret;
     assert.deepEqual((await requete(base, "GET", "/api/status", { headers: H })).json, { disponible: false });
-    const anonyme = await requete(base, "GET", "/api/validation/faux-jeton-de-validation-123", { headers: H });
+    const anonyme = await requete(base, "GET", "/api/validation", { headers: { ...H, "x-validation": "faux-jeton-de-validation-123" } });
     assert.equal(anonyme.status, 503);
     assert.deepEqual(anonyme.json, { erreur: "Service momentanément indisponible." }, "aucun chemin ni motif");
     assert.equal((await requete(base, "GET", "/api/data/calendar", { headers: H })).status, 401);

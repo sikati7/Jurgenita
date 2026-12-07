@@ -169,9 +169,36 @@ Jurgenita lit les abonnés et les vues des 10 dernières vidéos.
 
 ## 8. La validation par le client
 
-Dans **Calendrier**, le bouton **Lien de validation pour le client** copie un lien secret propre à la marque. Le client y voit les contenus « en validation » et peut les **valider** ou **demander une modification**, avec un commentaire. Vous êtes prévenu sur Telegram.
+Dans **Calendrier**, le bouton **Nouveau lien de validation pour le client** crée un lien secret propre à la marque et le copie. Le client y voit les contenus qui lui sont soumis et peut les **valider** ou **demander une modification**, avec un commentaire. Vous êtes prévenu sur Telegram.
 
-**Important** : Jurgenita tourne sur votre ordinateur, donc ce lien ne fonctionne pour le client qu'une fois Jurgenita **hébergée en ligne, en HTTPS** (voir [la section 10](#10-connexion-administrateur-et-hébergement)). En attendant, vous pouvez l'ouvrir vous-même pour montrer l'écran au client. Le lien client ne demande pas de connexion : il ne donne accès qu'aux contenus à valider de sa marque.
+**Important** : Jurgenita tourne sur votre ordinateur, donc ce lien ne fonctionne pour le client qu'une fois Jurgenita **hébergée en ligne, en HTTPS** (voir [la section 10](#10-connexion-administrateur-et-hébergement)). En attendant, vous pouvez l'ouvrir vous-même pour montrer l'écran au client. Le lien client ne demande pas de connexion : il ne donne accès qu'à l'espace de validation de sa marque.
+
+### Le lien
+
+- Il a la forme `https://votre-adresse/validation#v1.…`. La partie secrète est placée après `#` : le navigateur ne l'envoie jamais dans l'adresse demandée au serveur, et la page l'efface de la barre d'adresse et de l'historique dès l'ouverture. Elle reste seulement dans l'onglet ouvert, pour qu'un rechargement fonctionne.
+- **Il n'est affiché qu'une fois**, au moment où vous le créez. Jurgenita n'en garde qu'une empreinte : impossible de le retrouver ensuite. Si vous l'avez perdu, créez-en un nouveau.
+- **Un seul lien actif par marque.** Créer un nouveau lien désactive aussitôt le précédent (Jurgenita vous demande de confirmer).
+- **Révocation** : le bouton **Révoquer le lien** le désactive immédiatement, par exemple à la fin d'une collaboration ou si le lien a circulé.
+- **Expiration** : 30 jours par défaut. Pour changer cette durée, ajoutez dans `.env` `JURGENITA_VALIDATION_JOURS=` suivi d'un nombre entier de jours **entre 1 et 90**. Toute autre valeur empêche Jurgenita de démarrer. L'interface affiche la date d'expiration du lien actif.
+- Un lien expiré, révoqué, remplacé ou appartenant à une marque supprimée affiche seulement « Lien invalide ou expiré ».
+
+**Mise à jour depuis une version antérieure** : les anciens liens (forme `/validation/…`) ne fonctionnent plus et affichent « Lien invalide ou expiré ». Créez un nouveau lien pour chaque marque et envoyez-le à vos clients. L'ancien jeton reste dans le fichier d'accès de la marque jusqu'à son prochain enregistrement (nouveau lien, révocation ou changement d'accès), où il est effacé ; il n'est jamais accepté.
+
+### Ce que voit le client
+
+- Les contenus **en validation** (soumis au client).
+- Les contenus sur lesquels **il** a décidé, tant que leur état reflète encore sa décision : ceux qu'il a validés (approuvés ou publiés sans changement depuis) et ceux pour lesquels il a demandé une modification.
+- Jamais un contenu approuvé par l'agence seule, ni une demande de modification faite par l'agence.
+
+Chaque nouvel envoi au client démarre une nouvelle décision. Comme avant, un contenu modifié après validation par le client repasse « en validation » et doit être validé de nouveau.
+
+### Visuels
+
+Seules les images en **https** (ou aucune image) peuvent être envoyées en validation : une image en `http` est refusée à l'envoi, et le client ne peut pas valider un contenu dont le visuel ne s'affiche pas (le bouton **Valider** reste grisé tant que l'image n'est pas chargée). Limite à connaître : la validation porte sur l'**adresse** de l'image, pas sur son contenu. Si le fichier est remplacé chez son hébergeur sans changer d'adresse, Jurgenita ne peut pas le détecter : utilisez une nouvelle adresse pour chaque nouvelle version d'un visuel.
+
+### Protection contre les abus
+
+Par adresse de visiteur : 60 requêtes par minute au plus ; après 10 liens invalides en 10 minutes, l'adresse est bloquée 10 minutes. Une réserve commune de 600 requêtes par minute protège l'ensemble de l'espace client. Ces compteurs sont remis à zéro au redémarrage de Jurgenita.
 
 ---
 
