@@ -370,6 +370,10 @@ const vueClient = (x) => ({
   id: x.id, date: x.date, heure: x.heure, plateforme: x.plateforme, format: x.format, sujet: x.sujet, legende: x.legende,
   image_url: x.image_url, statut: x.statut, commentaire_client: x.decision_client || x.approbation?.par === "client" ? x.commentaire_client : undefined,
   version: approbation.empreinte(x),
+  // F10 (Lot 2b-2c) : sa demande de modification (et si l'agence a modifié le
+  // contenu depuis), ou son dernier avis sur un contenu de nouveau soumis.
+  demande: approbation.demandeVueClient(x),
+  avis_precedent: approbation.avisPrecedentVueClient(x),
 });
 
 async function handleValidation(req, res, url, client) {
@@ -419,10 +423,14 @@ function decisionClient(marque, body) {
   }
   const commentaire = String(body.commentaire || "").slice(0, 2000);
   const decision = body.decision === "approuver" ? "approuver" : "modifier";
+  // D2 (Lot 2b-2c) : une demande de modification dit ce qu'il faut modifier.
+  if (decision === "modifier" && !commentaire.trim()) return refus(400, "Indiquez ce qu'il faut modifier.");
   const updated = sources.updateCalendarItem(marque.id, item.id, {
     statut: decision === "approuver" ? "approuvé" : "modifs demandées",
     approbation: decision === "approuver" ? approbation.nouvelleApprobation(item, "client") : null,
-    decision_client: { decision, le: new Date().toISOString() },
+    // Une décision encore présente (contenu renvoyé sans passer par l'interface) est archivée, jamais perdue.
+    ...(item.decision_client ? approbation.archiverDecision(item) : {}),
+    decision_client: approbation.nouvelleDecisionClient(item, decision, commentaire),
     commentaire_client: commentaire,
   });
   return {

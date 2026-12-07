@@ -11,12 +11,37 @@ h1 { font-size: 26px; margin: 0 0 4px; }
 .badge { font-size: 12px; padding: 3px 10px; border-radius: 99px; border: 1px solid var(--line); white-space: nowrap; }
 .badge.attente { color: var(--gold); border-color: #f5d0a0; background: #fff8ec; }
 .badge.ok { color: var(--green); border-color: #bbe5c8; background: #f0fbf3; }
+/* F4 (Lot 2b-2c) : une demande de modification n'est jamais présentée comme une approbation. */
+.badge.modif { color: #9a3412; border-color: #fdba74; background: #fff7ed; }
 .legende { white-space: pre-wrap; background: #faf9f6; border-radius: 10px; padding: 12px; margin: 12px 0; }
 img { max-width: 100%; border-radius: 10px; margin-top: 8px; }
 textarea { width: 100%; min-height: 70px; border: 1px solid var(--line); border-radius: 10px; padding: 10px; font: inherit; }
 .actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 10px; }
 button { font: inherit; border-radius: 10px; padding: 10px 16px; cursor: pointer; border: 1px solid var(--line); background: #fff; }
 button.approve { background: var(--green); color: #fff; border-color: var(--green); }
-button:disabled { opacity: .5; cursor: wait; }
+button:disabled { opacity: .5; cursor: not-allowed; }
 .footer { text-align: center; margin-top: 32px; font-size: 13px; }
 .sujet { font-weight: 600; margin: 10px 0 0; }
+/* Lot 2b-2c : messages intégrés à la page (F3), accessibilité (F7), historique (F10). */
+.message { border-radius: 12px; padding: 12px 14px; margin-top: 16px; border: 1px solid #bbe5c8; background: #f0fbf3; color: #14532d; display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; }
+.message.erreur { border-color: #fca5a5; background: #fef2f2; color: #991b1b; }
+.message[hidden] { display: none; }
+.message:focus { outline: 3px solid #1d4ed8; outline-offset: 2px; }
+.action-message { padding: 6px 12px; font-size: 15px; }
+button:focus-visible, textarea:focus-visible, summary:focus-visible { outline: 3px solid #1d4ed8; outline-offset: 2px; }
+.etiquette { display: block; font-weight: 600; margin-top: 14px; margin-bottom: 4px; }
+.aide { font-size: 14px; color: var(--muted); margin: 4px 0 0; }
+.aide.erreur { color: #991b1b; font-weight: 600; }
+textarea[aria-invalid="true"] { border-color: #dc2626; }
+.avis-visuel { margin: 8px 0 0; }
+.card.perimee { opacity: .7; }
+.demande { border-left: 4px solid #fdba74; padding: 4px 0 4px 12px; margin-top: 12px; }
+.demande-texte { margin: 0; white-space: pre-wrap; }
+.info-version { background: #eff6ff; border: 1px solid #bfdbfe; color: #1e3a8a; border-radius: 10px; padding: 10px 12px; margin: 10px 0 0; }
+.etiquette-version { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 12px 0 0; }
+.version-concernee { margin-top: 10px; }
+.version-concernee summary { cursor: pointer; font-weight: 600; }
+@media (max-width: 480px) {
+  .actions button { flex: 1 1 100%; }
+  h1 { font-size: 22px; }
+}

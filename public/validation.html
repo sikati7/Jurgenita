@@ -11,7 +11,11 @@
   <main>
     <h1 id="title">Validation des contenus</h1>
     <p class="muted">Relisez les publications prévues et validez-les, ou demandez des modifications. Rien n'est publié sans votre accord.</p>
-    <div id="list"><p class="muted">Chargement…</p></div>
+    <!-- Messages (Lot 2b-2c, F3/F7) : confirmations et informations annoncées
+         poliment, erreurs annoncées immédiatement. Jamais de fenêtre bloquante. -->
+    <div id="statut" class="message" role="status" aria-live="polite" tabindex="-1" hidden></div>
+    <div id="alerte" class="message erreur" role="alert" aria-live="assertive" tabindex="-1" hidden></div>
+    <div id="list" aria-busy="true"><p class="muted">Chargement…</p></div>
     <p class="footer muted">Espace de validation préparé avec Jurgenita</p>
   </main>
   <script src="/validation.js"></script>

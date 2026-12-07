@@ -192,9 +192,16 @@ Dans **Calendrier**, le bouton **Nouveau lien de validation pour le client** cr�
 
 Chaque nouvel envoi au client démarre une nouvelle décision. Comme avant, un contenu modifié après validation par le client repasse « en validation » et doit être validé de nouveau.
 
+### Décisions du client
+
+- **Demander une modification exige un commentaire** (2 000 caractères au plus), vérifié par la page et par Jurgenita.
+- Si vous modifiez un contenu après une demande de modification **sans le renvoyer** au client, sa page l'indique (« L'agence a modifié ce contenu depuis votre demande… ») et lui laisse consulter la version concernée par sa demande. Rien ne lui laisse croire que sa demande est traitée : il ne peut décider qu'une fois le contenu renvoyé en validation.
+- Quand vous renvoyez le contenu, le client voit le rappel de sa demande précédente. Les décisions précédentes du client sont conservées avec le contenu (les 20 dernières) : elles ne sont plus effacées au renvoi.
+- Demandes enregistrées avant cette version : Jurgenita ne peut pas savoir si le contenu a été modifié depuis, et n'affiche donc aucune indication à leur sujet.
+
 ### Visuels
 
-Seules les images en **https** (ou aucune image) peuvent être envoyées en validation : une image en `http` est refusée à l'envoi, et le client ne peut pas valider un contenu dont le visuel ne s'affiche pas (le bouton **Valider** reste grisé tant que l'image n'est pas chargée). Limite à connaître : la validation porte sur l'**adresse** de l'image, pas sur son contenu. Si le fichier est remplacé chez son hébergeur sans changer d'adresse, Jurgenita ne peut pas le détecter : utilisez une nouvelle adresse pour chaque nouvelle version d'un visuel.
+Seules les images en **https** (ou aucune image) peuvent être envoyées en validation : une image en `http` est refusée à l'envoi, et le client ne peut pas valider un contenu dont le visuel ne s'affiche pas (le bouton **Valider** reste grisé tant que l'image n'est pas chargée). Une image de moins de 16 × 16 pixels ne peut pas être validée non plus : ce seuil écarte les images vides, il ne dit rien de la qualité du visuel. Si le visuel met plus de 15 secondes à charger, le client en est informé ; s'il ne se charge pas, il peut le recharger ou demander une modification. Limite à connaître : la validation porte sur l'**adresse** de l'image, pas sur son contenu. Si le fichier est remplacé chez son hébergeur sans changer d'adresse, Jurgenita ne peut pas le détecter : utilisez une nouvelle adresse pour chaque nouvelle version d'un visuel.
 
 ### Protection contre les abus
 

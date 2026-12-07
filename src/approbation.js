@@ -49,13 +49,62 @@ export const statutApresRetrait = (approbation) => (approbation?.par === "agence
 //   approuvé, retire l'approbation ;
 // - une modification qui ne change pas l'empreinte ne retire rien.
 export function appliquerChangements(item, changes) {
-  // `decision_client` (V-07) n'est posé que par l'espace de validation du client.
-  const { approbation: _ignore, decision_client: _ignore2, ...demande } = changes || {};
+  // `decision_client` et son historique (V-07) ne sont posés que par l'espace
+  // de validation du client et par ce module.
+  const { approbation: _ignore, decision_client: _ignore2, decisions_client_precedentes: _ignore3, ...demande } = changes || {};
   const resultat = changementsApprobation(item, demande);
   // Envoi (ou renvoi, après un retrait d'approbation V-08) au client.
   const nouveauCycle = (resultat.statut ?? item.statut) === "en validation" && item.statut !== "en validation";
-  // Nouvel envoi au client : la décision du cycle précédent ne le représente plus.
-  return nouveauCycle && item.decision_client ? { ...resultat, decision_client: null } : resultat;
+  // Nouvel envoi au client : la décision du cycle précédent ne le représente
+  // plus ; elle est archivée (historique conservé), jamais effacée.
+  return nouveauCycle && item.decision_client ? { ...resultat, ...archiverDecision(item) } : resultat;
+}
+
+// Historique des décisions du client (Lot 2b-2c, F10) : les décisions des
+// cycles précédents, les plus récentes en dernier, bornées.
+export const HISTORIQUE_MAX = 20;
+export function archiverDecision(item) {
+  const precedentes = Array.isArray(item?.decisions_client_precedentes) ? item.decisions_client_precedentes : [];
+  return { decision_client: null, decisions_client_precedentes: [...precedentes, item.decision_client].slice(-HISTORIQUE_MAX) };
+}
+
+// Décision du client sur la version affichée (V-07, V-08). `version` est
+// l'empreinte de cette version ; pour une demande de modification, la version
+// concernée est conservée (champs publiables) pour que le client puisse la
+// distinguer d'une version modifiée ensuite par l'agence.
+export function nouvelleDecisionClient(item, decision, commentaire, le = new Date()) {
+  const d = { decision, le: le.toISOString(), commentaire, version: empreinte(item) };
+  if (decision === "modifier") d.contenu = Object.fromEntries(CHAMPS_PUBLIABLES.map((c) => [c, item?.[c] == null ? "" : String(item[c])]));
+  return d;
+}
+
+// Demande de modification du client, vue par le client (F10). `modifie_depuis` :
+// vrai si l'agence a changé la version publiable depuis la demande, faux sinon,
+// null si on ne peut pas le savoir (décision antérieure au Lot 2b-2c, sans
+// empreinte) : aucun message n'est alors affiché, jamais un faux.
+export function demandeVueClient(item) {
+  const d = item?.decision_client;
+  if (item?.statut !== "modifs demandées" || d?.decision !== "modifier") return undefined;
+  const modifie = typeof d.version === "string" ? d.version !== empreinte(item) : null;
+  const vue = { le: d.le, commentaire: d.commentaire ?? item.commentaire_client ?? "", modifie_depuis: modifie };
+  if (modifie && d.contenu && typeof d.contenu === "object") {
+    const c = d.contenu;
+    vue.version_concernee = {
+      plateforme: String(c.plateforme ?? ""), format: String(c.format ?? ""), sujet: String(c.sujet ?? ""), legende: String(c.legende ?? ""),
+      visuel_modifie: String(c.image_url ?? "") !== String(item.image_url ?? ""),
+    };
+  }
+  return vue;
+}
+
+// Dernier avis du client sur un contenu de nouveau soumis (F10) : décision en
+// cours (contenu renvoyé par un autre chemin) ou dernière archivée.
+export function avisPrecedentVueClient(item) {
+  if (item?.statut !== "en validation") return undefined;
+  const hist = Array.isArray(item.decisions_client_precedentes) ? item.decisions_client_precedentes : [];
+  const d = item.decision_client || hist[hist.length - 1];
+  if (!d || !["approuver", "modifier"].includes(d.decision)) return undefined;
+  return { decision: d.decision, le: d.le, commentaire: typeof d.commentaire === "string" ? d.commentaire : "" };
 }
 
 function changementsApprobation(item, demande) {
