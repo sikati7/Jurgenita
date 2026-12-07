@@ -896,7 +896,7 @@ test("POSIX (réel) : lien symbolique à la place du dossier des secrets → auc
 // Accès des marques interdit (admin.json lisible) : le serveur démarre, la
 // session administrateur est valide, et l'enregistrement des accès est refusé
 // tout de suite (409, jamais « verrouillé »), sans élargir aucun droit.
-test("POSIX (réel) : dossier des accès de marque interdit — démarrage normal, 409 immédiat (pas « verrouillé »), droits jamais élargis", surPosixNonRoot, async () => {
+test("POSIX (réel) : dossier interdit (accès des marques) — démarrage normal, 409 immédiat (pas « verrouillé »), droits jamais élargis", surPosixNonRoot, async () => {
   const i = installation("interdit");
   const brands = path.join(i.secrets, "brands");
   const srv = await demarrer(i, { apresInitialisation: () => {
@@ -925,7 +925,7 @@ test("POSIX (réel) : dossier des accès de marque interdit — démarrage norma
 // Aucune session administrateur ne peut être vérifiée : le démarrage est
 // refusé (jamais un serveur ouvert sans authentification possible), rien n'est
 // créé, remplacé ni régénéré, et aucun droit n'est élargi.
-test("POSIX (réel) : dossier des secrets interdit (admin.json illisible) — démarrage refusé, message explicite, rien créé ni régénéré, droits jamais élargis", surPosixNonRoot, async () => {
+test("POSIX (réel) : dossier interdit (dossier des secrets entier, admin.json illisible) — démarrage refusé, message explicite, rien créé ni régénéré, droits jamais élargis", surPosixNonRoot, async () => {
   const i = installation("interdit-total");
   const options = optionsServeur(i);
   initialiserPourTest(options.env, options.cwd);
