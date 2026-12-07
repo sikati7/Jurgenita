@@ -4,6 +4,7 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
+import { ouvrirSession, lancerServeur } from "./aide-session.js";
 import http from "node:http";
 import fs from "node:fs";
 import os from "node:os";
@@ -26,9 +27,10 @@ const FAKE_ANTHROPIC = "sk-ant-faux-jeton-pour-les-tests-0123456789";
 let server;
 let port;
 let logs = "";
+let cookie; // Lot 2b-1 : vraie session administrateur, jointe à chaque requête
 
 before(async () => {
-  server = spawn(process.execPath, ["server.js"], {
+  server = lancerServeur(process.execPath, ["server.js"], {
     cwd: root,
     env: {
       ...process.env,
@@ -56,6 +58,7 @@ before(async () => {
     });
     server.on("exit", (code) => reject(new Error(`Le serveur s'est arrêté (code ${code})`)));
   });
+  cookie = await ouvrirSession(`http://127.0.0.1:${port}`, secretsDir);
 });
 
 after(() => {
@@ -68,7 +71,7 @@ after(() => {
 // Requête brute : corps en plusieurs morceaux possible, en-têtes au choix.
 function raw(method, pathname, { headers = {}, body, chunks } = {}) {
   return new Promise((resolve, reject) => {
-    const req = http.request({ host: "127.0.0.1", port, method, path: pathname, headers }, (res) => {
+    const req = http.request({ host: "127.0.0.1", port, method, path: pathname, headers: { cookie, ...headers } }, (res) => {
       let data = "";
       res.on("data", (c) => (data += c));
       res.on("end", () => {
@@ -83,7 +86,7 @@ function raw(method, pathname, { headers = {}, body, chunks } = {}) {
     req.end();
   });
 }
-const JSON_HEADERS = { "content-type": "application/json" };
+const JSON_HEADERS = { "x-jurgenita": "1", "content-type": "application/json" }; // V-18 : client sans Sec-Fetch-Site
 
 // ---------- Corps des requêtes ----------
 
@@ -128,13 +131,36 @@ test("les requêtes normales et les corps vides fonctionnent toujours", async ()
 
 // ---------- Erreurs ----------
 
-test("une erreur inattendue donne un message générique avec une référence, et le détail masqué dans le journal", async () => {
+test("un fichier de données corrompu donne 409 avec un diagnostic, sans secret ni chemin interne (V-11)", async () => {
   // Fichier de données corrompu, contenant un secret : l'erreur de lecture le citerait.
   const file = path.join(runtimeDir, "brands", "resto-afrik", "notes.json");
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, `{ ${FAKE_META} corrompu`);
-  const res = await raw("GET", "/api/data/notes");
+  const res = await raw("GET", "/api/data/notes", { headers: { "x-jurgenita": "1" } });
   fs.rmSync(file);
+
+  assert.equal(res.status, 409);
+  assert.match(res.body.erreur, /Fichier de données corrompu : brands\/resto-afrik\/notes\.json \(JSON invalide/);
+  assert.ok(!res.text.includes(FAKE_META), "le secret n'est pas renvoyé au navigateur");
+  assert.ok(!res.text.includes(runtimeDir), "le chemin interne n'est pas renvoyé au navigateur");
+
+  await new Promise((r) => setTimeout(r, 100));
+  assert.ok(!logs.includes(FAKE_META), "le secret est masqué dans le journal");
+});
+
+test("une erreur inattendue donne un message générique avec une référence, et le détail masqué dans le journal", async () => {
+  // Calendrier lisible mais d'un type inattendu (objet au lieu d'une liste),
+  // contenant un secret : l'ajout échoue sur une erreur imprévue (TypeError).
+  const file = path.join(runtimeDir, "brands", "resto-afrik", "calendar.json");
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const avant = fs.existsSync(file) ? fs.readFileSync(file) : null;
+  fs.writeFileSync(file, JSON.stringify({ inattendu: FAKE_META }));
+  let res;
+  try {
+    res = await raw("POST", "/api/calendar", { headers: JSON_HEADERS, body: JSON.stringify({ sujet: "Erreur imprévue" }) });
+  } finally {
+    if (avant) fs.writeFileSync(file, avant); else fs.rmSync(file);
+  }
 
   assert.equal(res.status, 500);
   const ref = res.body.erreur.match(/Erreur interne \(réf\. ([0-9a-f]{8})\)/)?.[1];
@@ -144,7 +170,7 @@ test("une erreur inattendue donne un message générique avec une référence, e
 
   await new Promise((r) => setTimeout(r, 100));
   assert.match(logs, new RegExp(`réf\\. ${ref}`), "la même référence est dans le journal");
-  assert.match(logs, /SyntaxError/, "le détail de l'erreur est dans le journal");
+  assert.match(logs, /TypeError/, "le détail de l'erreur est dans le journal");
   assert.ok(!logs.includes(FAKE_META), "le secret est masqué dans le journal");
 });
 
@@ -160,7 +186,8 @@ test("les erreurs prévues gardent un message utile", async () => {
 });
 
 test("aucun secret configuré n'apparaît dans le journal de démarrage ni dans les réponses", async () => {
-  const status = await raw("GET", "/api/status");
+  const status = await raw("GET", "/api/status", { headers: { "x-jurgenita": "1" } });
+  assert.equal(status.status, 200);
   assert.ok(!status.text.includes(FAKE_META) && !status.text.includes(FAKE_ANTHROPIC));
   assert.ok(!logs.includes(FAKE_META) && !logs.includes(FAKE_ANTHROPIC));
 });
@@ -212,43 +239,56 @@ test("le masquage s'applique à tout console.* du serveur, objets et erreurs com
 
 test("state OAuth : aléatoire, à usage unique, expirant, en nombre limité", () => {
   let clock = 0;
-  const store = createStateStore({ ttlMs: 1000, max: 3, now: () => clock });
-  const a = store.create();
-  const b = store.create();
-  assert.notEqual(a, b);
-  assert.ok(a.length >= 43, "256 bits aléatoires");
-  assert.equal(store.consume(a), true);
-  assert.equal(store.consume(a), false, "usage unique");
-  assert.equal(store.consume("inconnu"), false);
-  assert.equal(store.consume(undefined), false);
+  const session = "a".repeat(64);
+  const store = createStateStore({ ttlMs: 1000, max: 3, now: () => clock, sessionValide: (e) => e === session });
+  const ouvrir = () => store.ouvrir({ verifier: "v".repeat(43), session, redirectUri: "http://127.0.0.1:1/auth/google/callback" });
+  const fermer = ({ state, nonce }) => store.consommer(state, { nonce, redirectUri: "http://127.0.0.1:1/auth/google/callback" }).ok;
+  const a = ouvrir();
+  const b = ouvrir();
+  assert.notEqual(a.state, b.state);
+  assert.notEqual(a.state, a.nonce, "nonce indépendant du state");
+  assert.ok(a.state.length >= 43 && a.nonce.length >= 43, "256 bits aléatoires");
+  assert.equal(fermer(a), true);
+  assert.equal(fermer(a), false, "usage unique");
+  assert.equal(store.consommer("inconnu", { nonce: a.nonce }).ok, false);
+  assert.equal(store.consommer(undefined, { nonce: a.nonce }).ok, false);
   clock = 1000;
-  assert.equal(store.consume(b), false, "expiré");
+  assert.equal(fermer(b), false, "expiré");
   assert.equal(store.size, 0, "les expirés sont nettoyés");
-  const c1 = store.create(), c2 = store.create(), c3 = store.create(), c4 = store.create();
+  const c1 = ouvrir(), c2 = ouvrir(), c3 = ouvrir(), c4 = ouvrir();
   assert.equal(store.size, 3, "jamais plus que le maximum");
-  assert.equal(store.consume(c1), false, "le plus ancien est abandonné");
-  assert.ok([c2, c3, c4].every((s) => store.consume(s)));
+  assert.equal(fermer(c1), false, "le plus ancien est abandonné");
+  assert.ok([c2, c3, c4].every(fermer));
+  assert.throws(() => createStateStore({ ttlMs: 11 * 60_000 }), /10 minutes/, "durée bornée à 10 minutes");
 });
 
-test("retour Google : un state n'est accepté qu'une fois, les inconnus sont refusés", async () => {
+// Lancement par l'administrateur : state (adresse de Google) et nonce (cookie temporaire).
+async function lancerGoogle() {
   const start = await raw("GET", "/auth/google");
   assert.equal(start.status, 302);
   const state = new URL(start.headers.location).searchParams.get("state");
-  assert.ok(state && state.length >= 43);
+  const nonce = /(?:^|\s)jurgenita_oauth=([^;]+)/.exec([].concat(start.headers["set-cookie"] || []).join("\n"))?.[1];
+  assert.ok(state && state.length >= 43 && nonce, "state et cookie de connexion");
+  return { state, avecCookie: { cookie: `${cookie}; jurgenita_oauth=${nonce}` } };
+}
+
+test("retour Google : un state n'est accepté qu'une fois, les inconnus sont refusés", async () => {
+  const { state, avecCookie } = await lancerGoogle();
   // Retour sans code (l'utilisateur a refusé) : aucun appel à Google, le state est consommé.
-  const first = await raw("GET", `/auth/google/callback?state=${state}&error=access_denied`);
+  const first = await raw("GET", `/auth/google/callback?state=${state}&error=access_denied`, { headers: avecCookie });
   assert.match(first.text, /Connexion annulée/);
-  const again = await raw("GET", `/auth/google/callback?state=${state}&error=access_denied`);
+  const again = await raw("GET", `/auth/google/callback?state=${state}&error=access_denied`, { headers: avecCookie });
   assert.match(again.text, /Lien de connexion expiré/, "usage unique");
-  const forged = await raw("GET", "/auth/google/callback?state=fabrique-par-un-attaquant&code=x");
+  const forged = await raw("GET", "/auth/google/callback?state=fabrique-par-un-attaquant&code=x", { headers: avecCookie });
   assert.match(forged.text, /Lien de connexion expiré/);
 });
 
 test("retour Google : au plus 50 connexions en attente", async () => {
-  const states = [];
-  for (let i = 0; i < 55; i++) states.push(new URL((await raw("GET", "/auth/google")).headers.location).searchParams.get("state"));
-  const oldest = await raw("GET", `/auth/google/callback?state=${states[0]}&error=access_denied`);
+  const lancees = [];
+  for (let i = 0; i < 55; i++) lancees.push(await lancerGoogle());
+  // Chaque lancement remplace le cookie : seul le dernier navigateur peut terminer.
+  const oldest = await raw("GET", `/auth/google/callback?state=${lancees[0].state}&error=access_denied`, { headers: lancees[0].avecCookie });
   assert.match(oldest.text, /Lien de connexion expiré/, "les plus anciennes sont abandonnées");
-  const newest = await raw("GET", `/auth/google/callback?state=${states.at(-1)}&error=access_denied`);
+  const newest = await raw("GET", `/auth/google/callback?state=${lancees.at(-1).state}&error=access_denied`, { headers: lancees.at(-1).avecCookie });
   assert.match(newest.text, /Connexion annulée/);
 });

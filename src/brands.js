@@ -1,10 +1,13 @@
 // Les marques (clients) gérées par Jurgenita et la configuration de leurs
 // connexions. Les jetons sont gardés dans data/secrets/brands/, hors de Git.
-// Pour la première marque, les variables du .env servent de valeurs par défaut.
+// Les accès du .env (META_*, TIKTOK_*, LINKEDIN_*, GOOGLE_BUSINESS_LOCATION)
+// ne s'appliquent qu'à la marque désignée explicitement par JURGENITA_ENV_MARQUE
+// (V-03) : jamais à une marque choisie d'après sa position dans la liste.
 import fs from "node:fs";
 import path from "node:path";
-import { randomBytes } from "node:crypto";
+import * as liens from "./liens-validation.js";
 import * as store from "./store.js";
+import { COULEUR } from "./entrees.js";
 import {
   readJsonFile, readJsonFileRetrying, writeJsonAtomicAsync, removeFileAsync, withFileLock, leftoverTemps, describeUnreadable,
   FileBusyError, ReadOnlyFileError, AccessDeniedError,
@@ -15,6 +18,11 @@ import { brandsDir, avantEcriture, diagnostiquerAcces } from "./secret-dir.js";
 const SECRETS_DIR = brandsDir();
 
 export const list = () => store.read("brands");
+// V-12 : aucune modification de marque pendant une maintenance des données
+// (sinon un effet irréversible, comme la suppression des accès, précéderait le refus).
+function refuserPendantMaintenance() {
+  if (store.enMaintenance()) throw Object.assign(new Error("Maintenance des données en cours : rien n'a été modifié. Réessayez dans un instant."), { status: 409 });
+}
 export const defaultId = () => list()[0]?.id;
 
 export function get(id) {
@@ -23,15 +31,25 @@ export function get(id) {
   return brand;
 }
 
-export function create({ nom, couleur }) {
-  if (!nom?.trim()) throw Object.assign(new Error("Donnez un nom à la marque"), { status: 400 });
+export function create({ nom, couleur } = {}) {
+  refuserPendantMaintenance(); // V-12 : avant tout effet (accès, fichiers)
+  if (typeof nom !== "string" || !nom.trim()) throw Object.assign(new Error("Donnez un nom à la marque"), { status: 400 });
+  // V-14 : nom sur une ligne, taille bornée ; couleur #rrggbb uniquement (elle
+  // est insérée dans un style : aucune déclaration CSS supplémentaire possible).
+  if (nom.trim().length > 60 || /[\x00-\x1f\x7f\u2028\u2029]/.test(nom)) throw Object.assign(new Error("Nom de marque invalide : une seule ligne, 60 caractères au plus."), { status: 400 });
+  if (couleur !== undefined && couleur !== null && couleur !== "" && (typeof couleur !== "string" || !COULEUR.test(couleur))) {
+    throw Object.assign(new Error("Couleur invalide : utilisez le format #rrggbb."), { status: 400 });
+  }
   const base = nom.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 30) || "marque";
   const brands = list();
   let id = base;
   // Un identifiant dont le fichier d'accès existe encore (orphelin laissé par
   // une ancienne version) n'est jamais réutilisé : la nouvelle marque
   // n'hérite pas d'anciens accès, et l'orphelin n'est ni modifié ni supprimé.
-  for (let i = 2; brands.some((b) => b.id === id) || fs.existsSync(secretFile(id)); i++) id = `${base}-${i}`;
+  // De même, l'identifiant désigné par JURGENITA_ENV_MARQUE n'est jamais
+  // attribué à une marque créée : elle hériterait des accès du .env (V-03).
+  const reserve = envBrandSetting();
+  for (let i = 2; brands.some((b) => b.id === id) || fs.existsSync(secretFile(id)) || id === reserve; i++) id = `${base}-${i}`;
   const brand = { id, nom: nom.trim(), couleur: couleur || "#4fd8ff" };
   store.write("brands", [...brands, brand]);
   const template = store.read("profile", defaultId());
@@ -60,6 +78,7 @@ export function create({ nom, couleur }) {
 // lecture seule), la marque reste en place avec ses accès, sans orphelin.
 // Une seule suppression à la fois, pour garder toujours au moins une marque.
 export async function remove(id) {
+  refuserPendantMaintenance(); // V-12 : avant tout effet (accès, fichiers)
   await withFileLock(REMOVALS_QUEUE, () => updateSecrets(id, async () => {
     if (list().length <= 1) throw Object.assign(new Error("Gardez au moins une marque"), { status: 400 });
     get(id);
@@ -115,7 +134,11 @@ const reported = new Set();
 // configurer un connecteur, à authentifier quoi que ce soit, ni à réécrire un
 // fichier, et il n'est jamais renvoyé par une réponse.
 const redactionCache = new Map();
-const REDACTED_FIELDS = ["meta_token", "tiktok_token", "linkedin_token"];
+// V-17 : l'ancien jeton du lien de validation client (validation_token, en
+// clair, antérieur au Lot 2b-2b) reste masqué dans toutes les sorties tant
+// qu'il existe dans un fichier (il est effacé au prochain enregistrement).
+// Les nouveaux liens ne sont enregistrés que sous forme d'empreinte.
+const REDACTED_FIELDS = ["meta_token", "tiktok_token", "linkedin_token", "validation_token"];
 
 // Mis à jour uniquement après une lecture valide : fichier lu (on remplace)
 // ou absent (plus aucune valeur). Un fichier verrouillé ou illisible le laisse tel quel.
@@ -221,9 +244,12 @@ async function readSecretsForUpdate(id) {
 }
 
 async function writeSecrets(id, value) {
+  // V-07 : l'ancien jeton de validation (en clair) n'est jamais réécrit ; il
+  // disparaît au premier enregistrement des accès de la marque.
+  const { validation_token: _ancienJeton, ...aEcrire } = value;
   try {
     await avantEcriture(); // dossier des secrets disparu : recréé et protégé d'abord (2b.4)
-    await writeJsonAtomicAsync(secretFile(id), value, { mode: 0o600, dirMode: 0o700 });
+    await writeJsonAtomicAsync(secretFile(id), aEcrire, { mode: 0o600, dirMode: 0o700 });
   } catch (err) {
     const refus = await refusPermanent(err, secretFile(id));
     if (refus) {
@@ -251,9 +277,52 @@ export function secretsHealth() {
   };
 }
 
+// ---------------------------------------------------------------------------
+// Accès du .env (V-03). Ils ne sont associés qu'à la marque dont l'identifiant
+// figure dans JURGENITA_ENV_MARQUE. Sans cette variable, avec une valeur mal
+// formée ou une marque inexistante (retirée, par exemple), la configuration
+// est ambiguë : les accès du .env ne sont attribués à AUCUNE marque. L'ordre
+// des marques, la marque par défaut, l'ajout ou le retrait d'une marque n'y
+// changent jamais rien.
+// ---------------------------------------------------------------------------
+export const ENV_BRAND_VAR = "JURGENITA_ENV_MARQUE";
+export const ENV_CREDENTIAL_VARS = [
+  "META_ACCESS_TOKEN", "META_IG_USER_ID", "META_PAGE_ID", "META_AD_ACCOUNT_ID",
+  "GOOGLE_BUSINESS_LOCATION", "TIKTOK_ACCESS_TOKEN", "LINKEDIN_ACCESS_TOKEN", "LINKEDIN_ORG_ID",
+];
+const envBrandSetting = () => String(process.env[ENV_BRAND_VAR] || "").trim();
+
+// { etat: "aucun" | "associe" | "non_associe" | "invalide" | "marque_inconnue", marque, variables }
+// `variables` : noms des variables d'accès renseignées (jamais leurs valeurs).
+export function envCredentials() {
+  const variables = ENV_CREDENTIAL_VARS.filter((v) => String(process.env[v] || "").trim());
+  if (!variables.length) return { etat: "aucun", marque: null, variables };
+  const marque = envBrandSetting();
+  if (!marque) return { etat: "non_associe", marque: null, variables };
+  if (!/^[a-z0-9-]{1,40}$/.test(marque)) return { etat: "invalide", marque: null, variables };
+  if (!list().some((b) => b.id === marque)) return { etat: "marque_inconnue", marque: null, variables };
+  return { etat: "associe", marque, variables };
+}
+
+// Un seul avertissement par situation, sans aucune valeur secrète.
+let envWarned = null;
+function warnEnvCredentials(state) {
+  const key = `${state.etat}:${envBrandSetting()}`;
+  if (state.etat === "aucun" || state.etat === "associe" || envWarned === key) return;
+  envWarned = key;
+  const why = {
+    non_associe: `${ENV_BRAND_VAR} n'est pas défini`,
+    invalide: `${ENV_BRAND_VAR} n'est pas un identifiant de marque valide`,
+    marque_inconnue: `${ENV_BRAND_VAR} désigne une marque qui n'existe pas (ou plus)`,
+  }[state.etat];
+  console.warn(`[accès] Les accès du .env (${state.variables.join(", ")}) ne sont associés à aucune marque : ${why}. Indiquez la marque concernée, par exemple ${ENV_BRAND_VAR}=${list().map((b) => b.id).join(" ou ")}, puis relancez Jurgenita.`);
+}
+
 // Configuration complète des connexions d'une marque.
 export function config(id) {
-  const env = id === defaultId() ? process.env : {};
+  const state = envCredentials();
+  warnEnvCredentials(state);
+  const env = state.etat === "associe" && state.marque === id ? process.env : {};
   const s = readSecrets(id);
   return {
     meta: {
@@ -276,6 +345,7 @@ export const CONFIG_FIELDS = [
 ];
 
 export async function saveConfig(id, values) {
+  refuserPendantMaintenance(); // V-12 : avant tout effet (accès, fichiers)
   get(id);
   await updateSecrets(id, async () => {
     get(id); // revérifiée dans la file : la marque a pu être supprimée entre-temps (404, rien n'est écrit)
@@ -306,21 +376,85 @@ export function connectionStatus(id) {
   };
 }
 
-// Lien de validation donné au client : un jeton secret par marque.
-export async function validationToken(id) {
+// ---------------------------------------------------------------------------
+// Lien de validation donné au client (V-07, Lot 2b-2b) : un seul lien actif
+// par marque, enregistré dans son fichier d'accès SANS le secret (empreinte
+// SHA-256 seulement, voir liens-validation.js).
+// ---------------------------------------------------------------------------
+
+// Nouveau lien : remplace (révoque) le précédent. Renvoie le jeton, remis une
+// seule fois : il ne peut plus être relu ensuite.
+export async function genererLienValidation(id, { maintenant = Date.now() } = {}) {
+  refuserPendantMaintenance(); // V-12 : avant tout effet
   get(id);
   return updateSecrets(id, async () => {
     get(id); // revérifiée dans la file : la marque a pu être supprimée entre-temps (404, rien n'est écrit)
     const s = await readSecretsForUpdate(id);
-    if (!s.validation_token) {
-      s.validation_token = randomBytes(18).toString("base64url");
-      await writeSecrets(id, s);
-    }
-    return s.validation_token;
+    const { jeton, enregistrement } = liens.nouveauLien({ maintenant });
+    s.validation_lien = enregistrement;
+    await writeSecrets(id, s);
+    return { jeton, ...liens.etat(enregistrement, maintenant) };
   });
 }
 
-export function brandByValidationToken(token) {
-  if (!token || token.length < 20) return null;
-  return list().find((b) => readSecrets(b.id).validation_token === token) || null;
+// Révocation explicite. Renvoie vrai si un lien était enregistré.
+export async function revoquerLienValidation(id) {
+  refuserPendantMaintenance();
+  get(id);
+  return updateSecrets(id, async () => {
+    get(id);
+    const s = await readSecretsForUpdate(id);
+    const existait = Boolean(s.validation_lien || s.validation_token);
+    delete s.validation_lien;
+    await writeSecrets(id, s); // retire aussi un ancien validation_token
+    return existait;
+  });
+}
+
+// État du lien de la marque (aucun secret, aucune empreinte).
+export function etatLienValidation(id, maintenant = Date.now()) {
+  get(id);
+  return liens.etat(readSecrets(id).validation_lien, maintenant);
+}
+
+// Décision du client, sérialisée avec tout changement des accès de la marque
+// (nouveau lien, révocation, suppression de la marque, enregistrement des
+// accès) : elle s'exécute dans la MÊME file que ces opérations. Dans la file,
+// le lien est revérifié sur le fichier d'accès relu, puis `ecrire(marque)` est
+// appelée de façon synchrone (contrôles du contenu et écriture de la décision,
+// sans aucune attente). Garantie : une décision est soit entièrement écrite
+// avant qu'une révocation (ou un nouveau lien, ou la suppression) ne commence,
+// soit refusée (null) ; jamais écrite après. Un fichier d'accès illisible,
+// verrouillé ou absent refuse la décision, sans rien révéler.
+export async function sousLienValidation(id, jeton, ecrire, maintenant = () => Date.now()) {
+  const analyse = liens.analyser(jeton);
+  if (!analyse) return null;
+  return updateSecrets(id, async () => {
+    let s;
+    try {
+      s = await readSecretsForUpdate(id);
+    } catch {
+      return null;
+    }
+    // Après la dernière attente : plus rien ne s'intercale jusqu'à l'écriture.
+    const marque = list().find((b) => b.id === id);
+    if (!marque || !liens.correspond(s.validation_lien, analyse, maintenant())) return null;
+    const resultat = ecrire(marque);
+    if (resultat && typeof resultat.then === "function") throw new Error("La décision doit être écrite sans attente");
+    return resultat;
+  });
+}
+
+// Marque dont le lien correspond au jeton (actif, non expiré), ou null. Lecture
+// synchrone (contrôle d'accès des lectures et premier filtre des décisions ;
+// la décision elle-même est revérifiée dans la file : sousLienValidation). Un fichier d'accès illisible,
+// verrouillé ou supprimé (marque supprimée) ne donne accès à rien. Les
+// anciens jetons (validation_token) ne sont jamais acceptés.
+export function marqueDuLienValidation(jeton, maintenant = Date.now()) {
+  const analyse = liens.analyser(jeton);
+  if (!analyse) return null;
+  for (const b of list()) {
+    if (liens.correspond(readSecrets(b.id).validation_lien, analyse, maintenant)) return b;
+  }
+  return null;
 }

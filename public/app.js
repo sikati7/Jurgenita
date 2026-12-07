@@ -6,6 +6,25 @@ const $$ = (sel) => [...document.querySelectorAll(sel)];
 
 // Crée un élément DOM sans jamais interpréter de HTML (les données viennent
 // de mails et de commentaires externes).
+// Adresse de l'expéditeur d'un email reçu (V-09) : le chevron FINAL de
+// l'en-tête From (un nom affiché piégé « <autre@x> » est ignoré) ; sans
+// chevron, la valeur seulement si c'est une adresse unique ; sinon "". Le
+// serveur refuse de toute façon tout destinataire qui n'est pas une adresse simple.
+function adresseExpediteur(de) {
+  if (typeof de !== "string") return "";
+  const chevron = de.match(/<([^<>]+)>\s*$/);
+  if (chevron) return chevron[1].trim();
+  const seule = de.trim();
+  return /^[^\s,;<>"]+@[^\s,;<>"]+$/.test(seule) ? seule : "";
+}
+
+// Couleur d'une marque prête à insérer dans un style (V-14) : #rrggbb
+// uniquement, sinon la couleur par défaut (une valeur ancienne ou restaurée ne
+// peut ajouter aucune déclaration CSS : url(), position, calque…).
+function couleurSure(couleur) {
+  return typeof couleur === "string" && /^#[0-9a-fA-F]{6}$/.test(couleur) ? couleur : "#4fd8ff";
+}
+
 function el(tag, attrs = {}, ...children) {
   const node = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs)) {
@@ -37,12 +56,27 @@ function storage(key, value) {
 async function api(path, body, method = body === undefined ? "GET" : "POST") {
   const res = await fetch(path, {
     method,
-    headers: { ...(state.brand ? { "x-marque": state.brand } : {}), ...(body === undefined ? {} : { "content-type": "application/json" }) },
+    // V-18 : « X-Jurgenita: 1 » pour les navigateurs qui n'envoient pas Sec-Fetch-Site (ce n'est pas une authentification).
+    headers: { "x-jurgenita": "1", ...(state.brand ? { "x-marque": state.brand } : {}), ...(body === undefined ? {} : { "content-type": "application/json" }) },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.erreur || `Erreur ${res.status}`);
+  // Lot 2b-1 : session absente ou expirée → page de connexion (une seule fois).
+  if (res.status === 401) versConnexion();
+  if (!res.ok) throw Object.assign(new Error(data.erreur || `Erreur ${res.status}`), { status: res.status });
   return data;
+}
+
+let redirectionConnexion = false;
+function versConnexion() {
+  if (redirectionConnexion) return;
+  redirectionConnexion = true;
+  location.replace("/connexion.html");
+}
+
+async function deconnecter() {
+  try { await api("/api/deconnexion", {}); } catch { /* la session est de toute façon abandonnée */ }
+  versConnexion();
 }
 
 function toast(text) {
@@ -363,7 +397,7 @@ async function selectMail(id) {
   const subject = el("input", { value: `Re: ${m.objet}` });
   const intention = el("input", { placeholder: "Votre intention (ex. accepter mais négocier à 900 €)" });
   const notes = el("p", { class: "muted" }, analysis ? `Jurgenita : ${analysis.recommandation}` : "Lancez le briefing pour l'analyse, ou rédigez directement une réponse.");
-  const address = (m.de.match(/<([^>]+)>/) || [])[1] || m.de;
+  const address = adresseExpediteur(m.de);
 
   async function generate(btn) {
     btn.disabled = true;
@@ -604,12 +638,13 @@ $("#btn-triage").addEventListener("click", async (e) => {
 
 // ---------------------------------------------------------------- Calendrier
 
-const STATUTS = ["idée", "brouillon", "en validation", "modifs demandées", "approuvé", "publié", "à publier manuellement", "échec"];
+const STATUTS = ["idée", "brouillon", "en validation", "modifs demandées", "approuvé", "publication en cours", "publié", "à vérifier", "à publier manuellement", "échec"];
 const statut = (x) => el("span", { class: "statut", "data-statut": x }, x);
 const isoDay = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 let calendarItems = [];
 
 async function renderCalendar() {
+  void majEtatLien(); // V-07 : état du lien de validation de la marque affichée
   const [items, drafts] = await Promise.all([api("/api/data/calendar"), api("/api/data/drafts")]);
   calendarItems = items;
   const start = new Date();
@@ -621,7 +656,7 @@ async function renderCalendar() {
       items.filter((x) => x.date === isoDay(d)).sort((a, b) => (a.heure || "").localeCompare(b.heure || "")).map((x) =>
         el("div", { class: "cal-item", "data-statut": x.statut, role: "button", tabindex: "0", onclick: () => editCalendarItem(x.id), onkeydown: (e) => e.key === "Enter" && editCalendarItem(x.id) },
           el("b", {}, `${x.heure || ""} ${x.plateforme} · ${x.format}`), x.sujet, el("small", {}, x.statut))))));
-  const todo = items.filter((x) => ["en validation", "modifs demandées", "à publier manuellement", "échec"].includes(x.statut));
+  const todo = items.filter((x) => ["en validation", "modifs demandées", "publication en cours", "à vérifier", "à publier manuellement", "échec"].includes(x.statut));
   $("#cal-todo").replaceChildren(...(todo.length ? todo.map((x) =>
     el("li", { class: "clickable", style: "cursor:pointer", onclick: () => editCalendarItem(x.id) },
       el("div", { class: "row" }, el("span", { class: "from" }, `${x.plateforme} · ${x.sujet}`), statut(x.statut)),
@@ -650,6 +685,14 @@ function editCalendarItem(id) {
     image_url: el("input", { value: x.image_url || "", placeholder: "https://… (obligatoire pour publier sur Instagram)" }),
   };
   const values = () => Object.fromEntries(Object.entries(f).map(([k, input]) => [k, input.value]));
+  // V-08 (P-3) : comparaison avec les valeurs initiales du formulaire, déjà
+  // normalisées par le navigateur ; seuls les champs réellement modifiés sont
+  // envoyés (voir edition.js). La date et l'heure ne sont pas couvertes par l'approbation.
+  const initial = values();
+  const contenuModifie = () => JurgenitaEdition.contenuModifie(initial, values());
+  const approbationTexte = x.approbation
+    ? `Approuvé par ${x.approbation.par === "client" ? "le client" : "l'agence"} le ${fmtDate(x.approbation.le)}.`
+    : x.statut === "approuvé" ? "Approbation à renouveler : ce contenu ne porte pas d'approbation valide et ne sera pas publié." : null;
   const act = (label, cls, fn) => el("button", { class: `btn small ${cls}`, type: "button", onclick: async (e) => {
     const button = e.currentTarget;
     button.disabled = true;
@@ -658,36 +701,70 @@ function editCalendarItem(id) {
       await renderCalendar();
       // L'éditeur reflète le nouveau statut, sauf si le contenu a été supprimé ou l'éditeur fermé.
       if (!box.classList.contains("hidden") && calendarItems.some((i) => i.id === id)) return editCalendarItem(id);
-    } catch (err) { toast(err.message); }
+    } catch (err) {
+      // P-4 : un refus 409 signifie que l'état du serveur a changé (approbation
+      // retirée, publication en cours…) : on recharge et on réaffiche le contenu.
+      if (err.status === 409) {
+        await renderCalendar().catch(() => {});
+        if (!box.classList.contains("hidden") && calendarItems.some((i) => i.id === id)) editCalendarItem(id);
+        toast(/approbation|approuvé/i.test(err.message) ? `Nouvelle approbation nécessaire : ${err.message}` : err.message);
+        return;
+      }
+      toast(err.message);
+    }
     button.disabled = false;
   } }, label);
-  const save = (extra = {}) => api("/api/calendar/update", { id, ...values(), ...extra });
+  const save = (extra = {}) => api("/api/calendar/update", { id, ...JurgenitaEdition.champsModifies(initial, values()), ...extra });
+  // V-04 : statuts posés uniquement par la publication (procédures dédiées ci-dessous).
+  const enCours = x.statut === "publication en cours";
+  const statutPublication = ["publication en cours", "publié", "à vérifier"].includes(x.statut);
   box.classList.remove("hidden");
   fill(box,
     el("div", { class: "row" }, el("h3", { class: "sub", style: "margin:0" }, "Contenu"), statut(x.statut)),
     x.commentaire_client ? el("p", { class: "summary panel", style: "margin:12px 0" }, `Commentaire du client : « ${x.commentaire_client} »`) : null,
     x.erreur ? el("p", { class: "over" }, x.erreur) : null,
+    approbationTexte ? el("p", { class: "muted", style: "margin:8px 0" }, approbationTexte) : null,
+    x.statut === "approuvé" ? el("p", { class: "over", style: "margin:8px 0" }, `Modifier la plateforme, le format, le sujet, la légende ou l'image retire l'approbation : le contenu repassera ${x.approbation?.par === "agence" ? "« brouillon »" : "« en validation »"}. La date et l'heure peuvent être changées librement.`) : null,
     el("div", { class: "form", style: "margin:12px 0" },
       el("div", { class: "form-row" }, el("label", {}, "Date", f.date), el("label", {}, "Heure", f.heure), el("label", {}, "Plateforme", f.plateforme), el("label", {}, "Format", f.format)),
       el("label", {}, "Sujet", f.sujet),
       el("label", {}, "Légende", f.legende),
       el("label", {}, "Image (URL publique)", f.image_url)),
     el("div", { class: "meta" },
-      act("Enregistrer", "", async () => { await save(); toast("Contenu enregistré"); }),
+      !enCours ? act("Enregistrer", "", async () => {
+        if (x.statut === "approuvé" && contenuModifie() && !confirm("Ce contenu est approuvé. L'enregistrer avec ces modifications retire l'approbation : il devra être de nouveau approuvé. Continuer ?")) return;
+        const r = await save();
+        toast(x.statut === "approuvé" && r.statut !== "approuvé" ? `Contenu enregistré : approbation retirée (${r.statut})` : "Contenu enregistré");
+      }) : el("p", { class: "muted" }, "Publication en cours : patientez quelques instants."),
       ["idée", "brouillon", "modifs demandées"].includes(x.statut) ? act("Envoyer en validation au client", "gold", async () => { await save({ statut: "en validation" }); toast("En attente du client"); }) : null,
-      x.statut !== "approuvé" && x.statut !== "publié" ? act("Approuver moi-même", "", async () => { await save({ statut: "approuvé" }); toast("Approuvé : il partira à l'heure prévue"); }) : null,
+      x.statut !== "approuvé" && !statutPublication ? act("Approuver moi-même", "", async () => { await save({ statut: "approuvé" }); toast("Approuvé : il partira à l'heure prévue"); }) : null,
       x.statut === "approuvé" ? act("Publier maintenant", "primary", async () => {
+        // V-08 : on publie la version approuvée, jamais une modification non approuvée.
+        if (contenuModifie()) { toast("Modifications non approuvées : enregistrez-les (l'approbation sera retirée) ou annulez-les avant de publier."); return; }
         if (!confirm(`Publier maintenant sur ${x.plateforme} ?`)) return;
-        await save();
         await api("/api/calendar/publish", { id });
         toast("Publié !");
       }) : null,
       ["approuvé", "à publier manuellement", "échec"].includes(x.statut) ? act("Remettre en brouillon", "", async () => { await save({ statut: "brouillon", erreur: "" }); }) : null,
-      act("Supprimer", "danger flat", async () => {
+      x.statut === "à vérifier" ? act("Vérifié : il est en ligne", "primary", async () => {
+        const postId = prompt(`Le contenu est-il bien en ligne sur ${x.plateforme} ? Identifiant de la publication (facultatif) :`, "");
+        if (postId === null) return;
+        await api("/api/calendar/verification", { id, publie: true, post_id: postId });
+        toast("Marqué comme publié");
+      }) : null,
+      x.statut === "à vérifier" ? act("Vérifié : il n'est pas en ligne", "", async () => {
+        if (!confirm(`Confirmez-vous que ce contenu n'est PAS en ligne sur ${x.plateforme} ?`)) return;
+        await api("/api/calendar/verification", { id, publie: false });
+      }) : null,
+      x.statut === "publié" ? act("Préparer une nouvelle publication", "", async () => {
+        if (!confirm(`Ce contenu est déjà publié sur ${x.plateforme}. Le remettre en brouillon pour une nouvelle publication (il repassera par la validation) ?`)) return;
+        await api("/api/calendar/republication", { id });
+      }) : null,
+      !enCours ? act("Supprimer", "danger flat", async () => {
         if (!confirm("Supprimer ce contenu ?")) return;
         await api("/api/calendar/delete", { id });
         box.classList.add("hidden");
-      }),
+      }) : null,
       el("button", { class: "btn small", type: "button", onclick: () => box.classList.add("hidden") }, "Fermer")),
   );
   box.scrollIntoView({ behavior: "smooth", block: "nearest" });
@@ -706,12 +783,38 @@ $("#cal-form").addEventListener("submit", async (e) => {
   renderCalendar();
 });
 
+// V-07 : lien de validation client. Un seul lien actif par marque ; il n'est
+// affiché qu'une fois, à sa création (seule son empreinte est enregistrée).
+const dateLien = (iso) => new Date(iso).toLocaleString("fr-FR", { day: "numeric", month: "long", year: "numeric", hour: "2-digit", minute: "2-digit" });
+function afficherEtatLien(e) {
+  $("#validation-etat").textContent = e.actif
+    ? `Lien de validation actif jusqu'au ${dateLien(e.expire_le)}.`
+    : e.expire ? `Le lien de validation a expiré le ${dateLien(e.expire_le)} : créez-en un nouveau pour le client.` : "Aucun lien de validation actif pour cette marque.";
+  $("#btn-validation-revoke").disabled = !e.actif;
+  state.lienActif = e.actif;
+}
+async function majEtatLien() {
+  try { afficherEtatLien(await api("/api/brand/validation-link")); } catch { $("#validation-etat").textContent = ""; }
+}
+
 $("#btn-validation-link").addEventListener("click", async () => {
+  if (state.lienActif && !confirm("Créer un nouveau lien ? L'ancien lien cessera immédiatement de fonctionner pour le client.")) return;
   try {
-    const { chemin } = await api("/api/brand/validation-link", {});
-    const url = `${location.origin}${chemin}`;
+    const r = await api("/api/brand/validation-link", {});
+    afficherEtatLien(r);
+    const url = r.adresse || `${location.origin}${r.chemin}`;
     await copy(url);
-    toast("Lien copié. Il ne fonctionne pour le client qu'une fois Jurgenita hébergée en ligne.");
+    toast(r.adresse
+      ? `Nouveau lien copié (valable jusqu'au ${dateLien(r.expire_le)}). Envoyez-le maintenant : il ne pourra plus être affiché.`
+      : `Nouveau lien copié (valable jusqu'au ${dateLien(r.expire_le)}). Il ne fonctionne pour le client qu'une fois Jurgenita hébergée en ligne, et ne pourra plus être affiché.`);
+  } catch (err) { toast(err.message); }
+});
+
+$("#btn-validation-revoke").addEventListener("click", async () => {
+  if (!confirm("Révoquer le lien de validation ? Le client ne pourra plus l'utiliser.")) return;
+  try {
+    afficherEtatLien(await api("/api/brand/validation-link/revoke", {}));
+    toast("Lien de validation révoqué.");
   } catch (err) { toast(err.message); }
 });
 
@@ -771,6 +874,7 @@ async function renderProfile() {
     el("button", { class: "btn primary", type: "submit" }, "Enregistrer"));
   renderConnections();
   renderBrandsAdmin();
+  renderSauvegardes();
   $("#notes").replaceChildren(...(notes.length
     ? notes.map((x) => el("li", {}, x.note, el("div", { class: "date" }, fmtDate(x.date))))
     : [el("li", { class: "muted" }, "Rien pour l'instant. Dites par exemple « Retiens que je ne tourne jamais le lundi ».")]));
@@ -789,12 +893,97 @@ $("#profile-form").addEventListener("submit", async (e) => {
   toast("Profil enregistré");
 });
 
-$("#btn-reset").addEventListener("click", async () => {
-  if (!confirm("Effacer le calendrier, les brouillons et la mémoire ajoutés ?")) return;
-  await api("/api/reset", {});
-  toast("Données réinitialisées");
-  renderProfile();
-});
+// --- Données et sauvegardes (V-12) -----------------------------------------
+// Deux temps, contrôlés par le serveur : un aperçu (avec un jeton valable deux
+// minutes, utilisable une fois), puis l'exécution avec la phrase exacte.
+const PERIMETRE_LIBELLE = {
+  DEMO: "Contenus de démonstration : les contenus marqués « démo » reviennent à leur état d'origine. Tout le reste est conservé.",
+  TOUT: "Données non publiées : contenus non publiés et non approuvés, brouillons, mémoire et veille reviennent à leur état d'origine. Marques, profils, publications, approbations et historiques sont conservés.",
+};
+const octets = (n) => (n == null ? "?" : n < 1024 ? `${n} o` : n < 1048576 ? `${(n / 1024).toFixed(1)} Ko` : `${(n / 1048576).toFixed(1)} Mo`);
+const LIBELLES_DETAILS = {
+  contenus_demo_remis_a_l_origine: "contenus de démonstration remis à l'origine",
+  contenus_demo_publies_conserves: "contenus de démonstration publiés conservés",
+  contenus_reinitialises: "contenus non publiés réinitialisés",
+  contenus_conserves: "contenus publiés ou approuvés conservés",
+  fichiers_remis_a_l_origine: "fichiers remis à l'origine",
+  contenus_a_reapprouver: "contenus à approuver de nouveau",
+  contenus_publies_conserves: "contenus publiés (ou peut-être publiés) conservés dans leur état actuel",
+  contenus_deja_publies_non_ramenes: "contenus déjà publiés non ramenés",
+  contenus_actuels_conserves: "contenus actuels approuvés ou publiés conservés",
+  contenus_actuels_retires: "contenus actuels non publiés remplacés par la sauvegarde",
+  marques_actuelles_conservees: "marques actuelles conservées",
+  contenus_historique_inconnu: "contenus ramenés « à vérifier » (publication antérieure possible)",
+  contenus_en_validation_retires: "contenus soumis au client retirés (leurs liens de validation ne fonctionneront plus)",
+  marques_ramenees: "marques supprimées depuis, ramenées par la restauration",
+};
+
+function afficherApercu(demande, preparation) {
+  const a = preparation.apercu;
+  const zone = $("#maintenance-apercu");
+  const titre = demande.operation === "restauration" ? `Restaurer la sauvegarde ${demande.sauvegarde}` : PERIMETRE_LIBELLE[demande.perimetre];
+  const liste = (nom, l) => (l.length ? el("li", {}, `${nom} : ${l.join(", ")}`) : null);
+  const details = Object.entries(a.details || {}).map(([k, v]) => el("li", {}, `${LIBELLES_DETAILS[k] || k} : ${Array.isArray(v) ? v.join(", ") || "aucun" : v}`));
+  const saisie = el("input", { type: "text", autocomplete: "off", spellcheck: "false", placeholder: preparation.phrase, "aria-label": "Phrase de confirmation" });
+  const bouton = el("button", { class: "btn danger flat", disabled: true }, "Confirmer");
+  saisie.addEventListener("input", () => { bouton.disabled = saisie.value !== preparation.phrase; });
+  bouton.addEventListener("click", async () => {
+    bouton.disabled = true;
+    try {
+      const r = await api("/api/maintenance/executer", { ...demande, jeton: preparation.jeton, phrase: saisie.value });
+      zone.replaceChildren();
+      toast(r.sauvegarde_creee ? `Terminé. Sauvegarde créée : ${r.sauvegarde_creee}` : "Terminé");
+      for (const w of r.avertissements || []) toast(w);
+      await renderProfile();
+    } catch (err) {
+      toast(err.message);
+      zone.replaceChildren();
+    }
+  });
+  zone.replaceChildren(el("div", { class: "apercu-maintenance" },
+    el("p", {}, el("strong", {}, titre)),
+    el("p", { class: "muted" }, `Sauvegarde préalable : ${a.sauvegarde_prealable}.`),
+    el("ul", {},
+      liste("Fichiers modifiés", a.modifies),
+      liste("Fichiers retirés du dossier de travail (déplacés dans la sauvegarde)", a.retires),
+      liste("Fichiers ajoutés", a.ajoutes),
+      el("li", {}, `Fichiers inchangés : ${a.inchanges}`),
+      ...details),
+    el("p", { class: "muted" }, `Conservé : ${a.conserve.join(" ; ")}.`),
+    el("p", {}, "Pour confirmer, tapez exactement : ", el("code", {}, preparation.phrase), ` (avant ${new Date(preparation.expire_le).toLocaleTimeString()})`),
+    el("div", { class: "row" }, saisie, bouton,
+      el("button", { class: "btn small", onclick: () => zone.replaceChildren() }, "Annuler"))));
+  saisie.focus();
+}
+
+async function preparerMaintenance(demande) {
+  try { afficherApercu(demande, await api("/api/maintenance/preparer", demande)); } catch (err) { toast(err.message); }
+}
+$("#btn-reset-demo").addEventListener("click", () => preparerMaintenance({ operation: "reinitialisation", perimetre: "DEMO" }));
+$("#btn-reset-tout").addEventListener("click", () => preparerMaintenance({ operation: "reinitialisation", perimetre: "TOUT" }));
+
+async function renderSauvegardes() {
+  const ul = $("#sauvegardes");
+  let r;
+  try { r = await api("/api/maintenance/sauvegardes"); } catch (err) { ul.replaceChildren(el("li", { class: "muted" }, err.message)); return; }
+  const protection = r.protection?.ok
+    ? null
+    : el("li", { class: "alerte" },
+      el("span", {}, `Sauvegardes insuffisamment protégées (${r.protection?.motif || "état inconnu"}) : aucune restauration tant qu'elles ne sont pas reprotégées. `),
+      el("button", { class: "btn small", onclick: async () => {
+        try { await api("/api/maintenance/proteger", {}); toast("Sauvegardes reprotégées"); } catch (err) { toast(err.message); }
+        renderSauvegardes();
+      } }, "Reprotéger"));
+  if (!r.sauvegardes.length) { ul.replaceChildren(...[protection, el("li", { class: "muted" }, "Aucune sauvegarde pour le moment.")].filter(Boolean)); return; }
+  ul.replaceChildren(...[protection,
+    el("li", { class: "muted" }, `${r.sauvegardes.length} sauvegarde(s), ${octets(r.taille_totale)} au total. Elles ne sont jamais supprimées automatiquement. Une seule instance de Jurgenita peut utiliser ces données à la fois.`),
+    ...r.sauvegardes.map((s) => el("li", {},
+      el("span", {}, `${s.cree ? new Date(s.cree).toLocaleString() : s.id} — avant ${s.operation === "restauration" ? "restauration" : `réinitialisation ${s.perimetre || ""}`} — ${s.fichiers ?? "?"} fichier(s), ${octets(s.taille)} — `,
+        s.integrite === "intacte" ? "intacte" : el("strong", {}, `${s.integrite === "incomplete" ? "incomplète" : "altérée"} (${s.motif})`)),
+      s.integrite === "intacte" && r.protection?.ok
+        ? el("button", { class: "btn small", onclick: () => preparerMaintenance({ operation: "restauration", sauvegarde: s.id }) }, "Restaurer…")
+        : null))].filter(Boolean));
+}
 
 function renderConnections() {
   const c = state.connexions;
@@ -828,10 +1017,15 @@ function renderConnections() {
     ligneProtection(c.protection_secrets),
     line("Gmail + Google Agenda", c.gmail.connecte,
       c.gmail.connecte ? "Jurgenita lit vos mails des 3 derniers jours et votre agenda, et crée les brouillons dans Gmail."
+        : c.gmail.jeton_refuse ? "Google a refusé le jeton enregistré (accès retiré, mot de passe changé ou jeton expiré). En attendant, Jurgenita affiche les mails et l'agenda de démonstration. Reconnectez votre compte Google pour rétablir l'accès."
         : c.gmail.reconnexion ? "Le jeton Google enregistré est illisible (fichier abîmé ou incomplet). En attendant, Jurgenita affiche les mails et l'agenda de démonstration. Reconnectez votre compte Google pour rétablir l'accès."
         : c.gmail.configure ? "Identifiants Google présents : il reste à autoriser l'accès." : "Ajoutez GOOGLE_CLIENT_ID et GOOGLE_CLIENT_SECRET dans .env (voir CONNEXIONS.md).",
       c.gmail.connecte
-        ? el("button", { class: "btn small danger", style: "margin:0", onclick: async () => { await api("/api/google/disconnect", {}); c.gmail.connecte = false; renderConnections(); toast("Google déconnecté"); } }, "Déconnecter")
+        ? el("button", { class: "btn small danger", style: "margin:0", onclick: async () => {
+          const r = await api("/api/google/disconnect", {});
+          c.gmail.connecte = false; renderConnections();
+          toast(r.revocation === "echec" ? "Google déconnecté ici, mais Google n'a pas confirmé le retrait de l'accès : retirez-le depuis votre compte Google (Sécurité → Applications tierces)." : "Google déconnecté");
+        } }, "Déconnecter")
         : c.gmail.configure ? el("a", { class: "btn small primary", href: "/auth/google" }, c.gmail.reconnexion ? "Reconnecter mon compte Google" : "Connecter mon compte Google") : null,
       c.gmail.reconnexion ? "À reconnecter" : null),
     line("Avis Google", c.marque.google_business && c.gmail.avis_autorises,
@@ -870,7 +1064,7 @@ function renderBrandsAdmin() {
   $("#brands-list").replaceChildren(...state.brands.map((b) =>
     el("li", {},
       el("div", { class: "row" },
-        el("span", { class: "from" }, el("span", { class: "brand-swatch", style: `display:inline-block;margin-right:8px;background:${b.couleur}` }), b.nom, b.id === state.brand ? " (active)" : ""),
+        el("span", { class: "from" }, el("span", { class: "brand-swatch", style: `display:inline-block;margin-right:8px;background:${couleurSure(b.couleur)}` }), b.nom, b.id === state.brand ? " (active)" : ""),
         el("span", { class: "meta" },
           b.id !== state.brand ? el("button", { class: "btn small", onclick: () => setBrand(b.id) }, "Activer") : null,
           state.brands.length > 1 ? el("button", { class: "btn small danger", style: "margin:0", onclick: async () => {
@@ -1093,6 +1287,13 @@ async function loadStatus() {
     state.brand = null;
     status = await api("/api/status");
   }
+  // V-12 : données indisponibles (reprise impossible, état incohérent) :
+  // bannière explicite, rien d'autre n'est chargé.
+  if (status.indisponible) {
+    document.body.prepend(el("div", { class: "banniere-indisponible", role: "alert" },
+      el("strong", {}, "Données indisponibles. "), status.indisponible));
+    throw Object.assign(new Error("Données indisponibles"), { indisponible: true });
+  }
   state.brand = status.marque;
   storage("jurgenita.brand", state.brand);
   state.brands = status.marques;
@@ -1105,7 +1306,7 @@ async function loadStatus() {
   badge.title = status.mode === "live" ? status.modele : "Ajoutez une clé API pour le mode réel";
   badge.classList.toggle("demo", status.mode !== "live");
   $("#brand-select").replaceChildren(...state.brands.map((b) => el("option", { value: b.id, selected: b.id === state.brand }, b.nom)));
-  $("#brand-swatch").style.background = state.brands.find((b) => b.id === state.brand)?.couleur || "";
+  $("#brand-swatch").style.background = couleurSure(state.brands.find((b) => b.id === state.brand)?.couleur);
   renderStudioChips();
   fillPlatformSelect();
 }
@@ -1133,6 +1334,14 @@ function tick() {
 }
 
 async function boot() {
+  // Lot 2b-1 : sans session, aucune donnée n'est demandée ; direction la connexion.
+  try {
+    if (!(await api("/api/session")).authentifie) return versConnexion();
+  } catch {
+    $("#mode").textContent = "Hors ligne";
+    return;
+  }
+  $("#btn-deconnexion").addEventListener("click", deconnecter);
   tick();
   setInterval(tick, 10000);
   setStatus("idle");
@@ -1182,8 +1391,9 @@ async function boot() {
   $("#brand-select").addEventListener("change", (e) => setBrand(e.target.value));
   try {
     await loadStatus();
-  } catch {
-    $("#mode").textContent = "Hors ligne";
+  } catch (err) {
+    $("#mode").textContent = err.indisponible ? "Indisponible" : "Hors ligne";
+    if (err.indisponible) return; // V-12 : rien n'est chargé tant que les données sont indisponibles
   }
   $("#cal-date").value = tomorrow();
   initAlarm();

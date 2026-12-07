@@ -9,6 +9,7 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { ouvrirSession, lancerServeur } from "./aide-session.js";
 import http from "node:http";
 import fs from "node:fs";
 import os from "node:os";
@@ -273,7 +274,7 @@ async function startServer() {
   const lockWrite = path.join(ctl, "verrou-ecriture");
   const lockRead = path.join(ctl, "verrou-lecture");
   const lockDelete = path.join(ctl, "verrou-effacement");
-  const child = spawn(process.execPath, ["--import", pathToFileURL(preload).href, "server.js"], {
+  const child = lancerServeur(process.execPath, ["--import", pathToFileURL(preload).href, "server.js"], {
     cwd: root,
     env: {
       ...process.env, PORT: "0", JURGENITA_DEMO: "1", JURGENITA_NO_SCHEDULER: "1",
@@ -289,6 +290,7 @@ async function startServer() {
     child.stdout.on("data", () => { const m = logs.match(/http:\/\/[\d.]+:(\d+)/); if (m) resolve(Number(m[1])); });
     child.on("exit", (code) => reject(new Error(`serveur arrêté (code ${code}) :\n${logs}`)));
   });
+  sessionsParPort.set(port, await ouvrirSession(`http://127.0.0.1:${port}`, secrets)); // Lot 2b-1 : vraie session
   const secretFile = path.join(secrets, "brands", "kora.json");
   return {
     port, secretFile, logs: () => logs, stop: () => child.kill(),
@@ -298,10 +300,11 @@ async function startServer() {
   };
 }
 
+const sessionsParPort = new Map();
 function call(port, method, p, body, brand = "kora") {
   return new Promise((resolve, reject) => {
     const t0 = Date.now();
-    const req = http.request({ host: "127.0.0.1", port, method, path: p, headers: { "content-type": "application/json", ...(brand ? { "x-marque": brand } : {}) } }, (res) => {
+    const req = http.request({ host: "127.0.0.1", port, method, path: p, headers: { "x-jurgenita": "1", cookie: sessionsParPort.get(port), "content-type": "application/json", ...(brand ? { "x-marque": brand } : {}) } }, (res) => {
       let d = ""; res.on("data", (c) => (d += c)); res.on("end", () => { let json = null; try { json = JSON.parse(d); } catch { /* */ } resolve({ status: res.statusCode, headers: res.headers, body: json, text: d, ms: Date.now() - t0 }); });
     });
     req.on("error", reject);
@@ -391,7 +394,7 @@ test("serveur : fichier en lecture seule → 409 rapide, contenu et droits conse
   } finally { try { fs.chmodSync(srv.secretFile, 0o600); } catch { /* */ } srv.stop(); }
 });
 
-test("serveur : 20 enregistrements concurrents (pendant un verrou) → aucune mise à jour perdue ; un seul lien de validation", async () => {
+test("serveur : 20 enregistrements concurrents (pendant un verrou) → aucune mise à jour perdue ; un seul lien de validation actif", async () => {
   const srv = await startServer();
   try {
     const fields = ["meta_ig_user_id", "meta_page_id", "meta_ad_account_id", "google_business_location", "linkedin_org_id"];
@@ -403,9 +406,17 @@ test("serveur : 20 enregistrements concurrents (pendant un verrou) → aucune mi
     assert.deepEqual(results.map((r) => r.status), Array(20).fill(200));
     const saved = JSON.parse(fs.readFileSync(srv.secretFile, "utf8"));
     for (const f of fields) assert.ok(saved[f], `champ ${f} conservé`);
+    // V-07 : chaque génération remplace la précédente (sérialisées dans la file
+    // du fichier) : 20 liens distincts, UN SEUL actif (le dernier enregistré).
     const links = await Promise.all(Array.from({ length: 20 }, () => call(srv.port, "POST", "/api/brand/validation-link", {})));
-    assert.equal(new Set(links.map((r) => r.body.chemin)).size, 1, "un seul lien généré");
+    assert.deepEqual(links.map((r) => r.status), Array(20).fill(200));
+    const jetons = links.map((r) => r.body.chemin.split("#")[1]);
+    assert.equal(new Set(jetons).size, 20, "chaque génération crée un nouveau lien");
     const after = JSON.parse(fs.readFileSync(srv.secretFile, "utf8"));
+    const actifs = jetons.filter((j) => j.split(".")[1] === after.validation_lien.id_public);
+    assert.equal(actifs.length, 1, "un seul lien actif");
+    assert.equal(after.validation_lien.empreinte.length, 64, "empreinte seulement");
+    assert.ok(!JSON.stringify(after).includes(actifs[0].split(".")[2]), "secret jamais enregistré");
     for (const f of fields) assert.equal(after[f], saved[f], "le lien n'a rien effacé");
     assert.deepEqual(af.leftoverTemps(path.dirname(srv.secretFile)), []);
   } finally { srv.unlockWrite(); srv.stop(); }
@@ -452,7 +463,7 @@ test("suppression pendant un saveConfig en attente : l'enregistrement passe d'ab
   } finally { srv.unlockWrite(); srv.stop(); }
 });
 
-test("suppression pendant un validationToken en attente : aucun fichier d'accès orphelin", async () => {
+test("suppression pendant une génération de lien de validation en attente : aucun fichier d'accès orphelin", async () => {
   const srv = await startServer();
   try {
     assert.equal((await put(srv, { meta_page_id: "page-1" })).status, 200);

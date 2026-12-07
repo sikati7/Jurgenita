@@ -25,6 +25,7 @@
       </label>
       <span id="clock" class="clock">--:--</span>
       <span id="mode" class="badge">…</span>
+      <button type="button" id="btn-deconnexion" class="btn small" title="Fermer la session administrateur">Déconnexion</button>
     </div>
   </header>
 
@@ -133,8 +134,12 @@
       <section class="view" id="view-calendrier">
         <div class="view-head">
           <h2>Calendrier éditorial</h2>
-          <button class="btn gold" id="btn-validation-link">🔗 Lien de validation pour le client</button>
+          <span class="actions-inline">
+            <button class="btn gold" id="btn-validation-link">🔗 Nouveau lien de validation pour le client</button>
+            <button class="btn" id="btn-validation-revoke" title="Le lien actuel cessera immédiatement de fonctionner">Révoquer le lien</button>
+          </span>
         </div>
+        <p class="muted" id="validation-etat" style="margin:-6px 0 10px"></p>
         <p class="muted" style="margin-bottom:14px">Circuit : idée → brouillon → <b>en validation</b> (le client approuve ou demande des modifs) → <b>approuvé</b> → publié automatiquement à l'heure prévue. Cliquez sur un contenu pour le modifier.</p>
         <form id="cal-form" class="panel form inline">
           <input type="date" id="cal-date" required>
@@ -247,7 +252,17 @@
           <h3 class="sub">Mémoire de Jurgenita</h3>
           <ul id="notes" class="list"></ul>
         </div>
-        <button class="btn danger" id="btn-reset">Réinitialiser les données de démo</button>
+        <div class="card" id="maintenance">
+          <h3 class="sub">Données et sauvegardes</h3>
+          <p class="muted">Avant toute réinitialisation ou restauration, Jurgenita sauvegarde l'intégralité des données de travail. Rien n'est supprimé : une sauvegarde peut toujours être restaurée.</p>
+          <div class="row">
+            <button class="btn danger flat" id="btn-reset-demo">Réinitialiser les contenus de démonstration…</button>
+            <button class="btn danger flat" id="btn-reset-tout">Réinitialiser les données non publiées…</button>
+          </div>
+          <div id="maintenance-apercu"></div>
+          <h3 class="sub">Sauvegardes</h3>
+          <ul id="sauvegardes" class="list"></ul>
+        </div>
       </section>
     </main>
 
@@ -275,6 +290,7 @@
     </aside>
   </div>
 
+  <script src="edition.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

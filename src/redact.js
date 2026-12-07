@@ -13,6 +13,10 @@ const PATTERNS = [
   [/\b(access_token|refresh_token|client_secret|id_token|code|token)=([^&\s"'<>]+)/gi, (_, name) => `${name}=${MASK}`],
   // En-têtes et textes « Bearer … » / « OAuth … »
   [/\b(Bearer|OAuth)\s+[A-Za-z0-9._~+/=-]{8,}/g, (_, type) => `${type} ${MASK}`],
+  // Cookie de session administrateur (Lot 2b-1)
+  [/\b((?:__Host-)?jurgenita_session)=[^;\s"'<>]+/g, (_, name) => `${name}=${MASK}`],
+  // Jeton de lien de validation client (V-07) : v1.<identifiant>.<secret>
+  [/\bv1\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}\b/g, MASK],
   // Clés Anthropic
   [/\bsk-ant-[A-Za-z0-9_-]{8,}/g, MASK],
   // Jeton de bot Telegram, seul ou dans l'adresse de l'API (bot123456:ABC…)
@@ -64,6 +68,13 @@ export function redact(text) {
   for (const secret of knownSecrets()) out = out.split(secret).join(MASK);
   for (const [pattern, replacement] of PATTERNS) out = out.replace(pattern, replacement);
   return out;
+}
+
+// Chemin d'une requête pour le journal (V-17) : le segment qui porte le jeton
+// du lien de validation client est toujours masqué, que le jeton soit valide
+// ou non (un jeton inconnu, révoqué ou mal recopié reste une donnée sensible).
+export function cheminPourJournal(chemin) {
+  return String(chemin).replace(/^(\/(?:api\/)?validation\/)[^/?#]*/i, `$1${MASK}`);
 }
 
 // Remplace console.log/info/warn/error par des versions qui masquent les secrets,

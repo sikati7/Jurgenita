@@ -5,3 +5,10 @@ data/secrets/
 
 # Sauvegardes des droits du dossier des secrets (2b.4) : jamais dans Git.
 data/secret-permissions-backups/
+
+# Sauvegardes des données de travail et états en préparation (V-12) : jamais dans Git.
+data/runtime-sauvegardes/
+# Verrou d'instance unique (V-12).
+data/.runtime.instance
+# Marqueur d'installation de l'accès administrateur (Lot 2b-1), à côté de data/secrets.
+data/.secrets.admin-initialise

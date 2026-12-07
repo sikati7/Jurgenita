@@ -6,6 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { ouvrirSession, lancerServeur } from "./aide-session.js";
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 const runtimeDir = fs.mkdtempSync(path.join(os.tmpdir(), "jurgenita-test-"));
@@ -14,9 +15,10 @@ const secretsDir = fs.mkdtempSync(path.join(os.tmpdir(), "jurgenita-secrets-"));
 const sauvegardesDir = fs.mkdtempSync(path.join(os.tmpdir(), "jurgenita-api-sauvegardes-"));
 let server;
 let base;
+let cookie; // Lot 2b-1 : vraie session administrateur
 
 before(async () => {
-  server = spawn(process.execPath, ["server.js"], {
+  server = lancerServeur(process.execPath, ["server.js"], {
     cwd: root,
     env: {
       ...process.env,
@@ -38,6 +40,7 @@ before(async () => {
     });
     server.on("exit", (code) => reject(new Error(`Le serveur s'est arrêté (code ${code})`)));
   });
+  cookie = await ouvrirSession(base, secretsDir);
 });
 
 after(() => {
@@ -50,7 +53,7 @@ after(() => {
 async function call(pathname, body, method = body === undefined ? "GET" : "POST", brand) {
   const res = await fetch(base + pathname, {
     method,
-    headers: { ...(brand ? { "x-marque": brand } : {}), ...(body === undefined ? {} : { "content-type": "application/json" }) },
+    headers: { "x-jurgenita": "1", cookie, ...(brand ? { "x-marque": brand } : {}), ...(body === undefined ? {} : { "content-type": "application/json" }) },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   return { status: res.status, body: await res.json() };
@@ -109,8 +112,11 @@ test("le calendrier et les brouillons sont enregistrés hors des données de dé
   const calendar = (await call("/api/data/calendar")).body;
   assert.ok(calendar.some((x) => x.id === added.id));
   assert.ok(fs.existsSync(path.join(runtimeDir, "brands", "resto-afrik", "calendar.json")));
-  await call("/api/reset", {});
-  assert.ok(!(await call("/api/data/calendar")).body.some((x) => x.id === added.id));
+  // V-12 : l'ancienne réinitialisation destructrice n'existe plus (410) et n'efface rien.
+  const reset = await call("/api/reset", {});
+  assert.equal(reset.status, 410);
+  assert.match(reset.body.erreur, /sauvegarde/);
+  assert.ok((await call("/api/data/calendar")).body.some((x) => x.id === added.id));
 });
 
 test("Telegram et la publication Meta refusent tant qu'ils ne sont pas configurés", async () => {
@@ -120,7 +126,7 @@ test("Telegram et la publication Meta refusent tant qu'ils ne sont pas configur�
 
 test("les données inconnues et les chemins hors de public/ sont refusés", async () => {
   assert.equal((await call("/api/data/secrets")).status, 404);
-  const res = await fetch(`${base}/..%2Fserver.js`);
+  const res = await fetch(`${base}/..%2Fserver.js`, { headers: { cookie } });
   assert.equal(res.status, 404);
   const home = await fetch(`${base}/`);
   assert.match(await home.text(), /J·U·R·G·E·N·I·T·A/);
@@ -176,29 +182,49 @@ test("les accès d'une marque sont enregistrés sans jamais être renvoyés", as
 
 // ---------- Validation client et publication ----------
 
+// Espace du client (V-07) : jeton dans X-Validation, sans session administrateur.
+async function client(jeton, body) {
+  const res = await fetch(`${base}/api/validation`, {
+    method: body === undefined ? "GET" : "POST",
+    headers: { "x-jurgenita": "1", "x-validation": jeton, ...(body === undefined ? {} : { "content-type": "application/json" }) },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  return { status: res.status, body: await res.json(), headers: res.headers };
+}
+
 test("le client valide un contenu avec son lien secret", async () => {
   const { body: link } = await call("/api/brand/validation-link", {}, "POST", "kora");
-  const token = link.chemin.split("/")[2];
+  assert.match(link.chemin, /^\/validation#v1\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}$/, "jeton dans le fragment, jamais dans le chemin");
+  const token = link.chemin.split("#")[1];
   const page = await fetch(base + link.chemin);
   assert.equal(page.status, 200);
+  assert.equal(page.headers.get("cache-control"), "no-store");
   assert.match(await page.text(), /Validation des contenus/);
 
-  const { body } = await call(`/api/validation/${token}`);
+  const { body, headers } = await client(token);
+  assert.equal(headers.get("cache-control"), "no-store");
   assert.equal(body.marque, "Maison Kora");
   const pending = body.contenus.find((x) => x.statut === "en validation");
   assert.ok(pending);
 
-  assert.equal((await call(`/api/validation/${token}`, { id: pending.id, decision: "supprimer" })).status, 400);
-  const ok = await call(`/api/validation/${token}`, { id: pending.id, decision: "modifier", commentaire: "Plus de couleurs" });
+  assert.equal((await client(token, { id: pending.id, version: pending.version, decision: "supprimer" })).status, 400);
+  const ok = await client(token, { id: pending.id, version: pending.version, decision: "modifier", commentaire: "Plus de couleurs" });
   assert.equal(ok.body.statut, "modifs demandées");
-  assert.equal((await call(`/api/validation/${token}`, { id: pending.id, decision: "approuver" })).status, 400, "une seule décision par passage en validation");
+  assert.equal((await client(token, { id: pending.id, version: pending.version, decision: "approuver" })).status, 400, "une seule décision par passage en validation");
   const item = (await call("/api/data/calendar", undefined, "GET", "kora")).body.find((x) => x.id === pending.id);
   assert.equal(item.commentaire_client, "Plus de couleurs");
+  assert.equal(item.decision_client.decision, "modifier", "décision du client enregistrée comme telle");
 });
 
 test("un lien de validation faux ne donne accès à rien", async () => {
-  assert.equal((await call("/api/validation/faux-jeton-de-validation-123")).status, 404);
-  assert.equal((await call("/api/validation/court")).status, 404);
+  for (const faux of ["faux-jeton-de-validation-123", "court", "", `v1.${"A".repeat(22)}.${"B".repeat(43)}`]) {
+    const r = await client(faux);
+    assert.equal(r.status, 401, faux);
+    assert.equal(r.body.erreur, "Lien invalide ou expiré");
+  }
+  // Anciens chemins : réponse générique 410.
+  assert.equal((await call("/api/validation/faux-jeton-de-validation-123")).status, 410);
+  assert.equal((await call("/api/validation/court")).status, 410);
 });
 
 test("seul un contenu approuvé peut partir, et jamais sans compte connecté", async () => {
@@ -241,7 +267,7 @@ test("le générateur d'annonces exige un produit et respecte les limites Google
 test("la veille et le rapport client sont disponibles", async () => {
   const veille = (await call("/api/veille", {}, "POST", "kora")).body;
   assert.ok(veille.mentions.length > 0);
-  const { body } = await call("/api/rapport?marque=kora");
+  const { body } = await call("/api/rapport?marque=kora", {}); // V-18 : POST
   assert.equal(body.donnees.marque, "Maison Kora");
   assert.equal(body.donnees.publicite.total_depense, 485);
   assert.ok(body.analyse.recommandations.length > 0);

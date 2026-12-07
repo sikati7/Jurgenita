@@ -38,6 +38,8 @@ function readGoogleToken() {
   else if (typeof result.valeur.refresh_token !== "string" || !result.valeur.refresh_token.trim()) probleme = "jeton de renouvellement absent ou vide";
   if (!probleme) {
     reportedProblem = null;
+    // V-20 : jeton refusé par Google (invalid_grant) → reconnexion nécessaire, plus aucun appel.
+    if (result.valeur.refuse_par_google === true) return { etat: "refuse" };
     const scope = typeof result.valeur.scope === "string" ? result.valeur.scope : "";
     return { etat: "ok", scope };
   }
@@ -62,7 +64,8 @@ export function googleState() {
     configure,
     connecte,
     avis_autorises: connecte && token.scope.includes("business.manage"),
-    reconnexion: token.etat === "illisible",
+    reconnexion: token.etat === "illisible" || token.etat === "refuse",
+    jeton_refuse: token.etat === "refuse",
   };
 }
 
@@ -110,19 +113,46 @@ export function calendar(brand) {
   });
 }
 
+// Un identifiant doit désigner UN seul contenu. Si un ancien calendrier contient
+// des doublons, aucune opération n'est faite sur cet identifiant : elle
+// risquerait de toucher un autre contenu (par exemple un contenu déjà publié).
+const doublon = () => Object.assign(new Error("Plusieurs contenus portent cet identifiant : aucune modification n'est faite. Corrigez le calendrier (identifiants en double)."), { status: 409, doublon: true });
+function seul(list, id) {
+  const trouves = list.filter((x) => x.id === id);
+  if (trouves.length > 1) throw doublon();
+  return trouves[0] || null;
+}
+
+// Contenu désigné par son identifiant (null s'il n'existe pas ; 409 si doublon).
+export const calendarItem = (brand, id) => seul(calendar(brand), id);
+
 // Modifie un contenu du calendrier. Les dates relatives de la démo sont
 // figées au passage, pour qu'un contenu ne « glisse » plus d'un jour à l'autre.
 export function updateCalendarItem(brand, id, changes) {
   const list = calendar(brand);
-  const item = list.find((x) => x.id === id);
+  const item = seul(list, id);
   if (!item) throw Object.assign(new Error("Contenu introuvable"), { status: 404 });
   Object.assign(item, changes);
   store.write("calendar", list, brand);
   return item;
 }
 
+// Modifie un contenu seulement si son état ACTUEL (relu ici) satisfait la
+// condition. Renvoie le contenu modifié, ou null (absent, doublon, condition
+// non remplie) : jamais de décision sur un état ancien.
+export function updateCalendarItemIf(brand, id, condition, changes) {
+  const list = calendar(brand);
+  const trouves = list.filter((x) => x.id === id);
+  if (trouves.length !== 1 || !condition(trouves[0])) return null;
+  Object.assign(trouves[0], changes);
+  store.write("calendar", list, brand);
+  return trouves[0];
+}
+
 export function removeCalendarItem(brand, id) {
-  store.write("calendar", calendar(brand).filter((x) => x.id !== id), brand);
+  const list = calendar(brand);
+  if (!seul(list, id)) return;
+  store.write("calendar", list.filter((x) => x.id !== id), brand);
 }
 
 export function ads(brand) {

@@ -16,7 +16,7 @@ function jsFiles(dir) {
   });
 }
 
-const files = ["server.js", ...jsFiles("src"), ...jsFiles("scripts"), ...jsFiles("test"), path.join("public", "app.js")];
+const files = ["server.js", ...jsFiles("src"), ...jsFiles("scripts"), ...jsFiles("test"), path.join("public", "app.js"), path.join("public", "edition.js"), path.join("public", "connexion.js"), path.join("public", "validation.js")];
 let failures = 0;
 for (const file of files) {
   const run = spawnSync(process.execPath, ["--check", path.join(root, file)], { encoding: "utf8" });

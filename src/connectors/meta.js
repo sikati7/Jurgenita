@@ -1,17 +1,45 @@
 // Connecteur Meta (API Graph) pour une marque : commentaires, messages privés,
 // statistiques, publication Instagram/Facebook et performances Meta Ads.
 // `cfg` vient de brands.config(marque).meta.
+import { RESEAUX_META, REF_META, MESSAGE_MAX } from "../entrees.js";
+import { fetchAvecDelai, delai } from "../fetch-delai.js";
+
 const VERSION = () => process.env.META_GRAPH_VERSION || "v23.0";
 
 export const configured = (cfg) => Boolean(cfg.token && (cfg.igUserId || cfg.pageId));
 export const adsConfigured = (cfg) => Boolean(cfg.token && cfg.adAccountId);
 
+// Erreurs classées pour la publication (V-04) : `incertain` = la demande a pu
+// être traitée par Meta sans que la réponse le confirme (aucune réponse, délai
+// dépassé, réponse illisible, erreur serveur 5xx). Un refus clair (4xx avec
+// message d'erreur) n'est pas incertain : rien n'a été publié.
+const incertaine = (message) => Object.assign(new Error(message), { incertain: true });
+
 async function graph(cfg, pathname, params = {}, method = "GET") {
   const url = `https://graph.facebook.com/${VERSION()}/${pathname}`;
   const search = new URLSearchParams({ ...params, access_token: cfg.token });
-  const res = method === "GET" ? await fetch(`${url}?${search}`) : await fetch(url, { method, body: search });
-  const data = await res.json();
-  if (!res.ok || data.error) throw new Error(`Meta : ${data.error?.message || res.status}`);
+  let res;
+  try {
+    // V-15 : délai maximal. Une lecture est courte ; une action (publication,
+    // réponse) a un délai plus long. Délai dépassé = résultat incertain (V-04).
+    res = method === "GET"
+      ? await fetchAvecDelai(`${url}?${search}`, {}, { delaiMs: delai("lecture"), service: "Meta" })
+      : await fetchAvecDelai(url, { method, body: search }, { delaiMs: delai("envoi"), service: "Meta" });
+  } catch (err) {
+    // Jamais le message brut : il pourrait reprendre l'adresse (jeton compris).
+    throw incertaine(err?.delaiDepasse ? "Meta : délai dépassé, aucune réponse" : `Meta : aucune réponse (${err?.name || "erreur réseau"})`);
+  }
+  let data;
+  try {
+    data = await res.json();
+  } catch {
+    if (res.ok || res.status >= 500) throw incertaine(`Meta : réponse illisible (${res.status})`);
+    throw new Error(`Meta : ${res.status}`);
+  }
+  if (!res.ok || data?.error) {
+    const message = `Meta : ${data?.error?.message || res.status}`;
+    throw res.status >= 500 ? incertaine(message) : new Error(message);
+  }
   return data;
 }
 
@@ -92,7 +120,12 @@ export async function stats(cfg) {
 
 // Répond publiquement à un commentaire, ou en privé à un message.
 // Appelé uniquement sur clic explicite.
-export async function reply(cfg, { reseau, ref, message }) {
+export async function reply(cfg, { reseau, ref, message } = {}) {
+  // V-14 : la référence entre dans le chemin de l'API ; aucun caractère qui en
+  // change la cible (« / », « ? », « # », « . », « % », espace…). Refus avant tout appel.
+  if (!RESEAUX_META.includes(reseau)) throw Object.assign(new Error("Réseau inconnu"), { status: 400 });
+  if (typeof ref !== "string" || !REF_META.test(ref)) throw Object.assign(new Error("Référence Meta invalide : rien n'a été envoyé."), { status: 400 });
+  if (typeof message !== "string" || !message.trim() || message.length > MESSAGE_MAX) throw Object.assign(new Error("Message invalide : rien n'a été envoyé."), { status: 400 });
   if (reseau === "instagram") return graph(cfg, `${ref}/replies`, { message }, "POST");
   if (reseau === "facebook") return graph(cfg, `${ref}/comments`, { message }, "POST");
   if (reseau === "instagram_dm" || reseau === "messenger") {

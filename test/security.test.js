@@ -3,6 +3,7 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { ouvrirSession, lancerServeur } from "./aide-session.js";
 import http from "node:http";
 import fs from "node:fs";
 import os from "node:os";
@@ -17,9 +18,12 @@ const sauvegardesDir = fs.mkdtempSync(path.join(os.tmpdir(), "jurgenita-secu-sau
 const EVIL = "https://site-malveillant.example";
 let server;
 let port;
+// Lot 2b-1 : vraie session administrateur, jointe à chaque requête (y compris
+// aux attaques : les protections CSRF tiennent même quand la victime est connectée).
+let cookie;
 
 before(async () => {
-  server = spawn(process.execPath, ["server.js"], {
+  server = lancerServeur(process.execPath, ["server.js"], {
     cwd: root,
     env: {
       ...process.env,
@@ -41,6 +45,7 @@ before(async () => {
     });
     server.on("exit", (code) => reject(new Error(`Le serveur s'est arrêté (code ${code})`)));
   });
+  cookie = await ouvrirSession(`http://127.0.0.1:${port}`, secretsDir);
 });
 
 after(() => {
@@ -55,7 +60,7 @@ after(() => {
 function raw(method, pathname, { headers = {}, body } = {}) {
   return new Promise((resolve, reject) => {
     // host: null envoie une requête sans en-tête Host du tout.
-    const all = { host: `127.0.0.1:${port}`, ...headers };
+    const all = { host: `127.0.0.1:${port}`, cookie, ...headers };
     const setHost = all.host !== null;
     if (!setHost) delete all.host;
     const req = http.request({ host: "127.0.0.1", port, method, path: pathname, headers: all, setHost }, (res) => {
@@ -73,12 +78,14 @@ function raw(method, pathname, { headers = {}, body } = {}) {
   });
 }
 
+// Requête légitime (outil en ligne de commande) : V-18 exige le signe explicite X-Jurgenita.
 const json = (method, pathname, value, headers = {}) =>
-  raw(method, pathname, { headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(value) });
+  raw(method, pathname, { headers: { "x-jurgenita": "1", "content-type": "application/json", ...headers }, body: JSON.stringify(value) });
 
 // État de référence de toutes les données qu'une action sensible pourrait modifier.
 async function snapshot() {
-  const read = async (p, brand) => (await raw("GET", p, { headers: brand ? { "x-marque": brand } : {} })).text;
+  // V-18 : lecture légitime d'un outil sans Sec-Fetch-Site → signe explicite X-Jurgenita.
+  const read = async (p, brand) => (await raw("GET", p, { headers: { "x-jurgenita": "1", ...(brand ? { "x-marque": brand } : {}) } })).text;
   return {
     calendrier: await read("/api/data/calendar"),
     calendrierKora: await read("/api/data/calendar", "kora"),
@@ -125,7 +132,7 @@ test("l'attaque de l'audit est bloquée : un autre site ne peut plus approuver u
     body: JSON.stringify({ id: "k2", statut: "approuvé" }),
   });
   assert.equal(res.status, 403);
-  const k2 = JSON.parse((await raw("GET", "/api/data/calendar")).text).find((x) => x.id === "k2");
+  const k2 = JSON.parse((await raw("GET", "/api/data/calendar", { headers: { "x-jurgenita": "1" } })).text).find((x) => x.id === "k2");
   assert.equal(k2.statut, "en validation");
 });
 
@@ -171,20 +178,25 @@ test("aucune requête préalable entre sites n'est autorisée (CORS)", async () 
 
 test("le client ne peut valider que depuis sa propre page de validation", async () => {
   const { body: link } = await json("POST", "/api/brand/validation-link", {}, { "x-marque": "kora" });
-  const apiPath = `/api${link.chemin}`;
-  const { body: list } = await raw("GET", apiPath).then((r) => ({ body: JSON.parse(r.text) }));
+  // V-07 : jeton dans l'en-tête X-Validation (un autre site ne peut pas le poser
+  // sans requête préalable CORS, toujours refusée). Même avec le jeton, une
+  // requête venue d'un autre site est refusée.
+  const apiPath = "/api/validation";
+  const jeton = { "x-validation": link.chemin.split("#")[1] };
+  const { body: list } = await raw("GET", apiPath, { headers: { "sec-fetch-site": "same-origin", ...jeton } }).then((r) => ({ body: JSON.parse(r.text) }));
   const pending = list.contenus.find((x) => x.statut === "en validation");
-  const decision = JSON.stringify({ id: pending.id, decision: "approuver" });
+  const decision = JSON.stringify({ id: pending.id, version: pending.version, decision: "approuver" });
 
   for (const [name, build] of ATTACKS) {
-    const res = await raw("POST", apiPath, build(decision));
+    const attaque = build(decision);
+    const res = await raw("POST", apiPath, { ...attaque, headers: { ...attaque.headers, ...jeton } });
     assert.ok([403, 415].includes(res.status), `${name} : statut ${res.status}`);
   }
-  const still = JSON.parse((await raw("GET", apiPath)).text).contenus.find((x) => x.id === pending.id);
+  const still = JSON.parse((await raw("GET", apiPath, { headers: { "sec-fetch-site": "same-origin", ...jeton } })).text).contenus.find((x) => x.id === pending.id);
   assert.equal(still.statut, "en validation");
 
   // Depuis sa page (même site), le client valide normalement.
-  const ok = await json("POST", apiPath, { id: pending.id, decision: "approuver" }, { origin: `http://127.0.0.1:${port}`, "sec-fetch-site": "same-origin" });
+  const ok = await json("POST", apiPath, { id: pending.id, version: pending.version, decision: "approuver" }, { origin: `http://127.0.0.1:${port}`, "sec-fetch-site": "same-origin", ...jeton });
   assert.equal(ok.status, 200);
   assert.equal(ok.body.statut, "approuvé");
 });
@@ -195,7 +207,8 @@ test("les requêtes légitimes de Jurgenita fonctionnent sous chaque nom local",
     const res = await json("POST", "/api/calendar", { date: "2026-12-05", plateforme: "Instagram", format: "Reel", sujet: `Test ${name}` }, { host: `${name}:${port}`, origin, "sec-fetch-site": "same-origin" });
     assert.equal(res.status, 200, name);
   }
-  // Un outil en ligne de commande (sans Origin) reste accepté s'il envoie du JSON.
+  // Un outil en ligne de commande (sans Origin ni Sec-Fetch-Site) reste accepté
+  // s'il envoie du JSON ET le signe explicite X-Jurgenita (V-18 ; helper json).
   assert.equal((await json("POST", "/api/drafts", { canal: "email", destinataire: "a@mail.example", objet: "o", texte: "t" })).status, 200);
 });
 

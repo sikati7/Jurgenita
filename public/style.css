@@ -235,12 +235,12 @@ body[data-state="speaking"] .orb-core { animation: talk .5s ease-in-out infinite
 .cal-item[data-statut="en validation"], .cal-item[data-statut="modifs demandées"] { border-left-color: var(--gold); background: rgba(255,181,71,.12); }
 .cal-item[data-statut="approuvé"] { border-left-color: var(--green); background: rgba(74,222,128,.1); }
 .cal-item[data-statut="publié"] { border-left-color: var(--muted); opacity: .7; }
-.cal-item[data-statut="échec"], .cal-item[data-statut="à publier manuellement"] { border-left-color: var(--red); background: rgba(255,84,112,.12); }
+.cal-item[data-statut="échec"], .cal-item[data-statut="à publier manuellement"], .cal-item[data-statut="à vérifier"] { border-left-color: var(--red); background: rgba(255,84,112,.12); }
 .cal-item small { display: block; color: var(--muted); }
 .statut { display: inline-block; font-size: 11px; padding: 2px 9px; border-radius: 99px; border: 1px solid var(--line-strong); color: var(--cyan); white-space: nowrap; }
 .statut[data-statut="en validation"], .statut[data-statut="modifs demandées"] { color: var(--gold); border-color: rgba(255,181,71,.5); }
 .statut[data-statut="approuvé"] { color: var(--green); border-color: rgba(74,222,128,.45); }
-.statut[data-statut="échec"], .statut[data-statut="à publier manuellement"] { color: var(--red); border-color: rgba(255,84,112,.5); }
+.statut[data-statut="échec"], .statut[data-statut="à publier manuellement"], .statut[data-statut="à vérifier"] { color: var(--red); border-color: rgba(255,84,112,.5); }
 .statut[data-statut="publié"] { color: var(--muted); }
 .decision { font-weight: 600; text-transform: uppercase; font-size: 12px; letter-spacing: .06em; }
 .decision.couper { color: var(--red); }
@@ -331,3 +331,15 @@ body[data-state="listening"] .mic { background: var(--ember); border-color: var(
   .brand-switch select { max-width: 150px; }
   .brand-name { font-size: 11px; letter-spacing: .15em; }
 }
+
+/* Données et sauvegardes (V-12) */
+#maintenance .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.apercu-maintenance { margin-top: 14px; padding: 12px; border: 1px solid rgba(255,84,112,.4); border-radius: 10px; }
+.apercu-maintenance ul { margin: 8px 0; padding-left: 18px; }
+.apercu-maintenance input { min-width: 220px; }
+#sauvegardes li { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; }
+.banniere-indisponible { position: sticky; top: 0; z-index: 50; padding: 12px 16px; background: #5a1020; color: #fff; border-bottom: 2px solid var(--red); }
+#sauvegardes li.alerte { color: var(--red); }
+
+/* V-07 : boutons du lien de validation client */
+.actions-inline { display: inline-flex; gap: 8px; flex-wrap: wrap; }

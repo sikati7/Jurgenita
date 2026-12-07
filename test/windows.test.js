@@ -44,6 +44,7 @@ test("Windows : l'écriture atomique remplace un fichier existant sur NTFS", onl
 // posé par chmod (FILE_ATTRIBUTE_READONLY).
 // ---------------------------------------------------------------------------
 import { spawn } from "node:child_process";
+import { ouvrirSession, lancerServeur } from "./aide-session.js";
 import http from "node:http";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import * as af from "../src/atomic-file.js";
@@ -138,10 +139,12 @@ test("Windows (verrou NTFS réel) : lecture verrouillée → « verrouillé » (
   } finally { cleanup(dir); }
 });
 
+// Lot 2b-1 : vraie session administrateur par serveur de test.
+const sessionsParPort = new Map();
 function request(port, method, p, body) {
   return new Promise((resolve, reject) => {
     const t0 = Date.now();
-    const req = http.request({ host: "127.0.0.1", port, method, path: p, headers: { "content-type": "application/json", "x-marque": "kora" } }, (res) => {
+    const req = http.request({ host: "127.0.0.1", port, method, path: p, headers: { "x-jurgenita": "1", cookie: sessionsParPort.get(port), "content-type": "application/json", "x-marque": "kora" } }, (res) => {
       let d = ""; res.on("data", (c) => (d += c)); res.on("end", () => { let json = null; try { json = JSON.parse(d); } catch { /* */ } resolve({ status: res.statusCode, headers: res.headers, body: json, ms: Date.now() - t0 }); });
     });
     req.on("error", reject);
@@ -154,7 +157,7 @@ test("Windows (verrou NTFS réel) : serveur complet → autres routes disponible
   const runtime = newDir("rt");
   const secrets = newDir("sec");
   const sauvegardes = newDir("sauvegardes"); // sauvegardes de droits (2b.4) propres à ce serveur
-  const child = spawn(process.execPath, ["server.js"], {
+  const child = lancerServeur(process.execPath, ["server.js"], {
     cwd: root,
     env: { ...process.env, PORT: "0", JURGENITA_DEMO: "1", JURGENITA_NO_SCHEDULER: "1", JURGENITA_RUNTIME_DIR: runtime, JURGENITA_SECRETS_DIR: secrets, JURGENITA_SECRETS_BACKUP_DIR: sauvegardes,
       META_ACCESS_TOKEN: "", TIKTOK_ACCESS_TOKEN: "", LINKEDIN_ACCESS_TOKEN: "", TELEGRAM_BOT_TOKEN: "", GOOGLE_CLIENT_ID: "", GOOGLE_CLIENT_SECRET: "" },
@@ -167,6 +170,7 @@ test("Windows (verrou NTFS réel) : serveur complet → autres routes disponible
       child.stdout.on("data", () => { const m = logs.match(/http:\/\/[\d.]+:(\d+)/); if (m) resolve(Number(m[1])); });
       child.on("exit", (code) => reject(new Error(`serveur arrêté (${code}) : ${logs}`)));
     });
+    sessionsParPort.set(port, await ouvrirSession(`http://127.0.0.1:${port}`, secrets));
     const file = path.join(secrets, "brands", "kora.json");
     assert.equal((await request(port, "PUT", "/api/brand/connexions", { meta_page_id: "page-1" })).status, 200);
 
@@ -686,7 +690,7 @@ test("Windows (ACL réelle) : refus permanent sur le dossier des accès → 409 
   const secrets = path.join(data, "secrets");
   const brandsDir = path.join(secrets, "brands");
   const moi = sidCourant();
-  const child = spawn(process.execPath, ["server.js"], {
+  const child = lancerServeur(process.execPath, ["server.js"], {
     cwd: root,
     env: { ...process.env, PORT: "0", JURGENITA_DEMO: "1", JURGENITA_NO_SCHEDULER: "1", JURGENITA_RUNTIME_DIR: runtime, JURGENITA_SECRETS_DIR: secrets, JURGENITA_SECRETS_BACKUP_DIR: "", JURGENITA_SECRETS_PERMISSIONS: "",
       META_ACCESS_TOKEN: "", TIKTOK_ACCESS_TOKEN: "", LINKEDIN_ACCESS_TOKEN: "", TELEGRAM_BOT_TOKEN: "", GOOGLE_CLIENT_ID: "", GOOGLE_CLIENT_SECRET: "" },
@@ -700,6 +704,7 @@ test("Windows (ACL réelle) : refus permanent sur le dossier des accès → 409 
       child.stdout.on("data", () => { const m = logs.match(/http:\/\/[\d.]+:(\d+)/); if (m) resolve(Number(m[1])); });
       child.on("exit", (code) => reject(new Error(`serveur arrêté (${code}) : ${logs}`)));
     });
+    sessionsParPort.set(port, await ouvrirSession(`http://127.0.0.1:${port}`, secrets));
     assert.equal((await request(port, "PUT", "/api/brand/connexions", { meta_page_id: "page-1" })).status, 200);
     const file = path.join(brandsDir, "kora.json");
     const before = fs.readFileSync(file, "utf8");

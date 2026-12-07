@@ -6,13 +6,16 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { nouvelleApprobation } from "../src/approbation.js";
 
 const secretsDir = fs.mkdtempSync(path.join(os.tmpdir(), "jurgenita-secrets-"));
 const runtimeDir = fs.mkdtempSync(path.join(os.tmpdir(), "jurgenita-runtime-"));
 // Sauvegardes de droits (2b.4) : dossier propre à ce fichier de test, supprimé à la fin, même en cas d'échec.
 const sauvegardesDir = fs.mkdtempSync(path.join(os.tmpdir(), "jurgenita-connecteurs-sauvegardes-"));
-// Les variables META_* et co. s'appliquent à la première marque (resto-afrik).
+// Les variables META_* et co. s'appliquent à la marque désignée par
+// JURGENITA_ENV_MARQUE (resto-afrik), jamais d'après l'ordre des marques (V-03).
 Object.assign(process.env, {
+  JURGENITA_ENV_MARQUE: "resto-afrik",
   JURGENITA_SECRETS_DIR: secretsDir,
   JURGENITA_SECRETS_BACKUP_DIR: sauvegardesDir,
   JURGENITA_RUNTIME_DIR: runtimeDir,
@@ -94,10 +97,12 @@ const lastCall = (re) => calls.findLast((c) => re.test(c.url));
 
 test("Google : connexion, lecture de la boîte et de l'agenda", async () => {
   assert.equal(google.connected(), false);
-  assert.match(google.authUrl("http://127.0.0.1:3000/cb", "etat"), /business\.manage.*access_type=offline.*state=etat/);
-  await google.handleCallback("code", "http://127.0.0.1:3000/cb");
+  const pkce = google.nouveauPkce(); // V-20
+  assert.match(google.authUrl("http://127.0.0.1:3000/cb", "etat", pkce.challenge), /business\.manage.*access_type=offline.*state=etat.*code_challenge_method=S256/);
+  await google.handleCallback("code", "http://127.0.0.1:3000/cb", pkce.verifier);
   assert.equal(google.connected(), true);
-  assert.equal(google.hasBusinessScope(), true);
+  // N-04 : hasBusinessScope (jamais utilisée) a été supprimée ; le scope reste enregistré avec le jeton.
+  assert.match(JSON.parse(fs.readFileSync(path.join(secretsDir, "google-token.json"), "utf8")).scope, /business\.manage/);
 
   const [mail] = await sources.inbox();
   assert.equal(mail.de, "Ana <ana@mail.example>");
@@ -183,10 +188,12 @@ test("Les accès de la première marque ne s'appliquent pas aux autres", () => {
 // ---------- Publication programmée ----------
 
 test("Publication programmée : publie, signale le manuel et les échecs", async () => {
+  // Contenus approuvés : approbation liée à leur version exacte (V-08).
+  const approuve = (x) => ({ ...x, approbation: nouvelleApprobation(x, "agence") });
   store.write("calendar", [
-    { id: "p1", date: "2026-01-01", heure: "10:00", plateforme: "Instagram", format: "Reel", sujet: "A", legende: "a", image_url: "https://img.example/a.jpg", statut: "approuvé" },
-    { id: "p2", date: "2026-01-01", heure: "10:00", plateforme: "TikTok", format: "Vidéo", sujet: "B", legende: "b", image_url: "", statut: "approuvé" },
-    { id: "p3", date: "2026-01-01", heure: "10:00", plateforme: "Instagram", format: "Photo", sujet: "C", legende: "c", image_url: "", statut: "approuvé" },
+    approuve({ id: "p1", date: "2026-01-01", heure: "10:00", plateforme: "Instagram", format: "Reel", sujet: "A", legende: "a", image_url: "https://img.example/a.jpg", statut: "approuvé" }),
+    approuve({ id: "p2", date: "2026-01-01", heure: "10:00", plateforme: "TikTok", format: "Vidéo", sujet: "B", legende: "b", image_url: "", statut: "approuvé" }),
+    approuve({ id: "p3", date: "2026-01-01", heure: "10:00", plateforme: "Instagram", format: "Photo", sujet: "C", legende: "c", image_url: "", statut: "approuvé" }),
     { id: "p4", date: "2026-01-01", heure: "10:00", plateforme: "Instagram", format: "Photo", sujet: "D", legende: "d", image_url: "https://img.example/d.jpg", statut: "en validation" },
     { id: "p5", date: "2099-01-01", heure: "10:00", plateforme: "Facebook", format: "Post", sujet: "E", legende: "e", image_url: "", statut: "approuvé" },
     { id: "p6", demo: true, date: "2026-01-01", heure: "10:00", plateforme: "Facebook", format: "Post", sujet: "F", legende: "f", image_url: "", statut: "approuvé" },
@@ -226,6 +233,6 @@ test("Une source en panne retombe sur les données de démo", async () => {
   const items = await sources.community(BRAND);
   assert.equal(items[0].id, "c1", "les commentaires de démo sont renvoyés");
   Object.assign(process.env, { META_IG_USER_ID: "ig1", META_PAGE_ID: "pg1", GOOGLE_BUSINESS_LOCATION: "accounts/1/locations/2" });
-  google.disconnect();
+  await google.disconnect(); // V-20 : révocation puis suppression locale
   assert.equal(google.connected(), false);
 });
