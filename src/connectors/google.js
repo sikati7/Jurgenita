@@ -349,10 +349,11 @@ export async function reviews(location) {
   }));
 }
 
-export async function replyReview(name, comment) {
+// `location` : établissement de la marque active (obligatoire, F2a).
+export async function replyReview(location, name, comment) {
   // V-14 : le nom de l'avis entre dans le chemin de l'API ; il doit désigner un
-  // avis de l'établissement configuré, sans caractère qui change la cible.
-  if (!nomAvisValide(name)) throw Object.assign(new Error("Référence d'avis Google invalide : rien n'a été envoyé."), { status: 400 });
+  // avis de l'établissement de la marque, sans caractère qui change la cible.
+  if (!nomAvisValide(name, location)) throw Object.assign(new Error("Référence d'avis Google invalide : rien n'a été envoyé."), { status: 400 });
   if (typeof comment !== "string" || !comment.trim() || comment.length > 4000) throw Object.assign(new Error("Réponse invalide : rien n'a été envoyé."), { status: 400 });
   return gfetch(`https://mybusiness.googleapis.com/v4/${name}/reply`, { method: "PUT", body: JSON.stringify({ comment }) });
 }
