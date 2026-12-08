@@ -724,6 +724,8 @@ function editCalendarItem(id) {
     x.commentaire_client ? el("p", { class: "summary panel", style: "margin:12px 0" }, `Commentaire du client : « ${x.commentaire_client} »`) : null,
     x.erreur ? el("p", { class: "over" }, x.erreur) : null,
     approbationTexte ? el("p", { class: "muted", style: "margin:8px 0" }, approbationTexte) : null,
+    // F1 (D2) : publication à faire à la main, puis à confirmer ici.
+    x.statut === "à publier manuellement" ? el("p", { class: "muted", style: "margin:8px 0" }, `Publiez ce contenu vous-même sur ${x.plateforme}, puis confirmez-le avec « Je l'ai publié à la main ». Enregistrer ce contenu retire son approbation : il faudrait alors le remettre en brouillon et le faire approuver de nouveau.`) : null,
     x.statut === "approuvé" ? el("p", { class: "over", style: "margin:8px 0" }, `Modifier la plateforme, le format, le sujet, la légende ou l'image retire l'approbation : le contenu repassera ${x.approbation?.par === "agence" ? "« brouillon »" : "« en validation »"}. La date et l'heure peuvent être changées librement.`) : null,
     el("div", { class: "form", style: "margin:12px 0" },
       el("div", { class: "form-row" }, el("label", {}, "Date", f.date), el("label", {}, "Heure", f.heure), el("label", {}, "Plateforme", f.plateforme), el("label", {}, "Format", f.format)),
@@ -744,6 +746,14 @@ function editCalendarItem(id) {
         if (!confirm(`Publier maintenant sur ${x.plateforme} ?`)) return;
         await api("/api/calendar/publish", { id });
         toast("Publié !");
+      }) : null,
+      x.statut === "à publier manuellement" ? act("Je l'ai publié à la main", "primary", async () => {
+        // V-08 : on confirme la version approuvée, jamais une modification non enregistrée.
+        if (contenuModifie()) { toast("Modifications non enregistrées : annulez-les avant de confirmer la publication."); return; }
+        const ref = prompt(`Confirmez-vous avoir publié ce contenu à la main sur ${x.plateforme} ?\nLien ou identifiant de la publication (facultatif) :`, "");
+        if (ref === null) return;
+        await api("/api/calendar/publication-manuelle", { id, ...(ref.trim() ? { post_id: ref.trim() } : {}) });
+        toast("Marqué comme publié");
       }) : null,
       ["approuvé", "à publier manuellement", "échec"].includes(x.statut) ? act("Remettre en brouillon", "", async () => { await save({ statut: "brouillon", erreur: "" }); }) : null,
       x.statut === "à vérifier" ? act("Vérifié : il est en ligne", "primary", async () => {

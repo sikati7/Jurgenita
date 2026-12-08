@@ -115,9 +115,15 @@ export function analyser(texte) {
     else if (e.type === "publie") {
       r.publications++;
       fermer(r, e.tentative);
+      // F1 (F-1) : origine de la DERNIÈRE publication inscrite (« manuel »,
+      // « verification »… ; null pour une publication automatique).
+      r.derniereSource = typeof e.source === "string" ? e.source : null;
+      r.dernierPostId = typeof e.post_id === "string" ? e.post_id : "";
     } else if (e.type === "non_publie") fermer(r, e.tentative);
     else if (e.type === "historique") {
-      r.publications += Number.isInteger(e.publications) ? e.publications : 0;
+      const n = Number.isInteger(e.publications) ? e.publications : 0;
+      r.publications += n;
+      if (n > 0) { r.derniereSource = "historique"; r.dernierPostId = ""; }
       if (e.incertain) r.ouvertes.push(`historique#${r.evenements}`);
     }
     if (e.post_id) r.postIds.push(e.post_id);

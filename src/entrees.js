@@ -71,6 +71,17 @@ export function modificationContenu(body) {
   return valider(ModificationContenu, reste, "Modification refusée");
 }
 
+// F1 (D2) : confirmation d'une publication faite à la main. Identifiant du
+// contenu et, facultativement, référence de la publication (une ligne, 200
+// caractères au plus). Toute autre clé est refusée (statut, approbation…).
+const PublicationManuelle = z.strictObject({
+  id: z.string().min(1).max(100),
+  post_id: ligne(200).optional(),
+});
+export function publicationManuelle(body) {
+  return valider(PublicationManuelle, body, "Confirmation refusée");
+}
+
 // ---------------------------------------------------------------------------
 // Profil (champs du formulaire public/app.js PROFILE_FIELDS, plus ceux des
 // profils d'origine : site_web, langue, fuseau)

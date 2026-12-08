@@ -62,6 +62,7 @@ redaction.addSecretSource(() => SECRET_ENV.map((name) => process.env[name]));
 const store = await import("./src/store.js");
 const brands = await import("./src/brands.js");
 const sources = await import("./src/sources.js");
+const brouillons = await import("./src/brouillons.js");
 const publisher = await import("./src/publisher.js");
 const maintenance = await import("./src/maintenance.js");
 const instance = await import("./src/instance.js");
@@ -96,8 +97,10 @@ redaction.addSecretSource(() => brands.secretsForRedaction());
 
 const PORT = Number(process.env.PORT || 3000);
 const PUBLIC_DIR = path.join(here, "public");
-const GLOBAL_DATA = { inbox: () => sources.inbox(), agenda: () => sources.agenda(), drafts: () => store.read("drafts") };
+const GLOBAL_DATA = { inbox: () => sources.inbox(), agenda: () => sources.agenda() };
 const BRAND_DATA = {
+  // F1 (D1) : brouillons de la marque de la requête seulement.
+  drafts: (b) => brouillons.lister(b),
   profile: (b) => store.read("profile", b),
   notes: (b) => store.read("notes", b),
   veille: (b) => store.read("veille", b),
@@ -313,6 +316,12 @@ const routes = {
   // V-04 : résultat incertain vérifié par vous, et nouvelle publication explicite.
   "POST /api/calendar/verification": (body, brand) => publisher.resolveUncertain(brand, body.id, { publie: body.publie, post_id: body.post_id }),
   "POST /api/calendar/republication": (body, brand) => publisher.prepareRepublication(brand, body.id),
+  // F1 (D2) : confirmation, par l'administrateur, d'une publication faite à la
+  // main (statut « à publier manuellement » et approbation valide exigés).
+  "POST /api/calendar/publication-manuelle": (body, brand) => {
+    const { id, post_id } = entrees.publicationManuelle(body);
+    return publisher.confirmerPublicationManuelle(brand, id, { post_id });
+  },
 
   // Publicité
   "POST /api/ads/generate": (body, brand) => {
@@ -331,7 +340,7 @@ const routes = {
     // V-09 : un brouillon d'email est validé AVANT tout enregistrement, que
     // Gmail soit connecté ou non (aucun brouillon local d'une entrée refusée).
     if (body.canal === "email") google.validerBrouillon({ to: body.destinataire, subject: body.objet, body: body.texte, threadId: body.threadId, inReplyTo: body.messageId });
-    const draft = store.append("drafts", { ...body, marque: brand, cree: new Date().toISOString() });
+    const draft = brouillons.creer(brand, body); // F1 (D1) : marque de la requête, jamais celle du corps
     // Si Gmail est connecté, le brouillon d'un mail est aussi créé dans Gmail.
     if (body.canal === "email" && sources.googleState().connecte) {
       await google.createDraft({ to: body.destinataire, subject: body.objet, body: body.texte, threadId: body.threadId, inReplyTo: body.messageId });

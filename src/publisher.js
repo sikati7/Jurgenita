@@ -197,6 +197,68 @@ export function resolveUncertain(brand, id, { publie, post_id } = {}) {
   throw erreur(400, "Indiquez si le contenu est publié (publie : true ou false)");
 }
 
+// ---------------------------------------------------------------------------
+// Publication faite à la main (Lot F1, D2).
+// ---------------------------------------------------------------------------
+// Un contenu « à publier manuellement » (compte non connecté, plateforme sans
+// publication automatique, contenu de démonstration) est publié par vous sur le
+// réseau social ; vous confirmez ensuite ici qu'il est en ligne. Ce constat est
+// distinct de l'approbation : l'approbation (client ou agence) autorise la
+// publication, la confirmation dit qu'elle a eu lieu. Elle n'est acceptée que :
+// - hors maintenance (V-12) ;
+// - pour un contenu existant, désigné sans ambiguïté (409 si doublon) ;
+// - au statut exact « à publier manuellement » (jamais « approuvé » directement) ;
+// - sans publication en cours pour ce contenu (V-04) ;
+// - avec une approbation valide pour sa version actuelle (V-08 : jamais un
+//   contenu non approuvé ou modifié depuis, démonstration comprise) ;
+// - si le registre ne connaît ni tentative sans résultat, ni publication non
+//   reprise dans l'historique du contenu (V-04 / V-12 C-1).
+// Tous les contrôles, l'inscription au registre et l'écriture s'exécutent d'un
+// seul tenant (aucune attente) : aucune autre demande ne peut s'intercaler. Un
+// refus ne modifie rien et n'inscrit rien. L'approbation est conservée : un
+// contenu approuvé par le client reste visible pour lui, publié.
+//
+// Reprise (F-1) : le registre est toujours écrit AVANT le calendrier (une
+// publication n'est jamais sans trace). Si l'écriture du calendrier a échoué
+// juste après, le registre compte exactement UNE publication de plus que
+// l'historique du contenu, et cette dernière publication est manuelle : une
+// nouvelle confirmation termine alors l'écriture du calendrier SANS rien
+// inscrire de nouveau (reprise idempotente). Tout autre écart (publication
+// automatique, vérification, historique, plusieurs publications en trop) est
+// refusé. Les autres contrôles (statut, verrou, approbation) s'appliquent
+// identiquement à la reprise.
+const A_PUBLIER_MANUELLEMENT = "à publier manuellement";
+const REF_MAX = 200;
+export function confirmerPublicationManuelle(brand, id, { post_id } = {}) {
+  if (store.enMaintenance()) throw erreur(409, EN_MAINTENANCE);
+  if (post_id !== undefined && (typeof post_id !== "string" || post_id.length > REF_MAX || /[\x00-\x1f\x7f\u2028\u2029]/.test(post_id))) {
+    throw erreur(400, `Référence de publication invalide (une ligne, ${REF_MAX} caractères au plus).`);
+  }
+  const item = sources.calendarItem(brand, id); // 409 si l'identifiant est en double
+  if (!item) throw erreur(404, "Contenu introuvable");
+  if (item.statut !== A_PUBLIER_MANUELLEMENT) {
+    throw erreur(409, "Seul un contenu « à publier manuellement » peut être confirmé comme publié à la main.");
+  }
+  if (verrouilleContenu(brand, id)) throw erreur(409, DEJA_EN_COURS);
+  if (!approbationValide(item)) {
+    throw erreur(409, "Approbation absente ou ne correspondant plus à ce contenu : la publication ne peut pas être confirmée. Remettez-le en brouillon et faites-le approuver de nouveau.");
+  }
+  const historiqueReg = registre.lire(store.dossierRuntime()).get(`${brand}\0${id}`); // registre illisible → 409
+  if (historiqueReg?.ouvertes.length) {
+    throw erreur(409, "Une tentative de publication précédente de ce contenu n'a pas de résultat connu : vérifiez sur le réseau social avant de confirmer.");
+  }
+  const precedentes = Array.isArray(item.publications_precedentes) ? item.publications_precedentes.length : 0;
+  const reprise = Boolean(historiqueReg) && historiqueReg.publications === precedentes + 1 && historiqueReg.derniereSource === "manuel";
+  if (historiqueReg && historiqueReg.publications > precedentes && !reprise) {
+    throw erreur(409, "Ce contenu a déjà été publié (registre des publications) : rien n'a été modifié.");
+  }
+  const demandee = typeof post_id === "string" ? post_id.trim() : "";
+  // Reprise : la référence déjà inscrite au registre fait foi (trace jamais réécrite).
+  const ref = reprise ? (historiqueReg.dernierPostId || demandee) : demandee;
+  if (!reprise) registre.inscrire(store.dossierRuntime(), { marque: brand, id, type: "publie", post_id: ref, destination: String(item.plateforme || ""), source: "manuel" });
+  return sources.updateCalendarItem(brand, id, { statut: "publié", post_id: ref, publie_le: new Date().toISOString(), publie_manuellement: true, erreur: "", publication: null });
+}
+
 // Procédure explicite de nouvelle publication d'un contenu déjà publié : il
 // repart en brouillon (donc repasse par la validation) ; la publication
 // précédente est conservée dans l'historique.
@@ -205,7 +267,7 @@ export function prepareRepublication(brand, id) {
   if (!item) throw erreur(404, "Contenu introuvable");
   if (item.statut !== "publié") throw erreur(409, "Seul un contenu publié peut être préparé pour une nouvelle publication");
   const precedentes = [...(Array.isArray(item.publications_precedentes) ? item.publications_precedentes : []), { post_id: item.post_id || "", publie_le: item.publie_le || "" }];
-  return sources.updateCalendarItem(brand, id, { statut: "brouillon", post_id: "", publie_le: "", verifie_manuellement: false, publications_precedentes: precedentes, approbation: null });
+  return sources.updateCalendarItem(brand, id, { statut: "brouillon", post_id: "", publie_le: "", verifie_manuellement: false, publie_manuellement: false, publications_precedentes: precedentes, approbation: null });
 }
 
 // Modification ou suppression d'un contenu depuis l'interface : interdites
