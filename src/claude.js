@@ -6,6 +6,7 @@ import { betaZodOutputFormat, betaZodTool } from "@anthropic-ai/sdk/helpers/beta
 import { z } from "zod";
 import * as store from "./store.js";
 import * as sources from "./sources.js";
+import * as brouillons from "./brouillons.js";
 import { PERSONA, VOICE_HINT } from "./prompts.js";
 import * as schemas from "./schemas.js";
 
@@ -269,7 +270,7 @@ function makeTools(brand) {
         objet: z.string(),
         texte: z.string(),
       }),
-      run: async (input) => json(store.append("drafts", { ...input, marque: brand, cree: new Date().toISOString() })),
+      run: async (input) => json(brouillons.creer(brand, input)), // F1 (D1) : brouillon de cette marque seulement
     }),
     betaZodTool({
       name: "memoriser",
