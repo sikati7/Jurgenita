@@ -465,9 +465,101 @@ $("#studio-form").addEventListener("submit", async (e) => {
   btn.disabled = false;
 });
 
-function tomorrow() {
-  const d = new Date(Date.now() + 86400000);
-  return d.toISOString().slice(0, 10);
+// ---- F2b : fonctions pures (sans DOM), testées isolément (test/lot-f2b.test.js) ----
+// D9 : « demain » est une date CIVILE dans le fuseau de la marque active
+// (profil « fuseau », identifiant IANA ; Africa/Douala par défaut), jamais
+// celui de l'ordinateur ni « maintenant + 24 h » : juste autour de minuit et
+// lors des changements d'heure saisonniers.
+const FUSEAU_PAR_DEFAUT = "Africa/Douala";
+function fuseauValide(fuseau) {
+  if (typeof fuseau !== "string" || !/^(UTC|[A-Za-z_]+(\/[A-Za-z0-9_+-]+){1,2})$/.test(fuseau)) return false;
+  try { new Intl.DateTimeFormat("en-US", { timeZone: fuseau }); return true; } catch { return false; }
+}
+function fuseauMarque(fuseau) {
+  return fuseauValide(fuseau) ? fuseau : FUSEAU_PAR_DEFAUT;
+}
+function demainCivil(fuseau, maintenant) {
+  const parties = {};
+  for (const p of new Intl.DateTimeFormat("en-US", { timeZone: fuseauMarque(fuseau), year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(maintenant)) parties[p.type] = p.value;
+  // Jour suivant calculé sur la date civile (année, mois, jour), sans heure.
+  const d = new Date(Date.UTC(Number(parties.year), Number(parties.month) - 1, Number(parties.day) + 1));
+  return `${String(d.getUTCFullYear()).padStart(4, "0")}-${String(d.getUTCMonth() + 1).padStart(2, "0")}-${String(d.getUTCDate()).padStart(2, "0")}`;
+}
+
+// D3 : texte final transmis au calendrier = accroche + légende + hashtags,
+// dans le seul champ « legende » (déjà couvert par l'empreinte V-08 : aucun
+// champ séparé). Sans répétition (accroche déjà en tête de la légende,
+// hashtag déjà présent) ni ligne vide superflue ; accents, caractères
+// spéciaux et retours à la ligne internes conservés.
+function texteCalendrier(post) {
+  const propre = (s) => (typeof s === "string" ? s : "").replace(/\r\n?/g, "\n").split("\n").map((l) => l.replace(/[ \t]+$/, "")).join("\n").replace(/\n{3,}/g, "\n\n").trim();
+  // Corps d'un hashtag fourni : « # » de tête retirés, espaces internes
+  // remplacés par « _ » (N3), ponctuation finale retirée. Accents et autres
+  // caractères Unicode conservés.
+  const corpsTag = (s) => s.trim().replace(/^#+/u, "").trim().replace(/\s+/gu, "_").replace(/\p{P}+$/u, "");
+  // Clé de comparaison : sans casse ni ponctuation finale.
+  const cle = (corps) => corps.toLocaleLowerCase("fr").replace(/\p{P}+$/u, "");
+  const accroche = propre(post?.accroche);
+  const legende = propre(post?.legende);
+  const parties = [];
+  // Accroche déjà en tête de la légende (mot entier : « Promo » n'est pas repris dans « Promotion »).
+  const debut = legende.toLocaleLowerCase("fr");
+  const a = accroche.toLocaleLowerCase("fr");
+  const repetee = a !== "" && debut.startsWith(a) && (debut.length === a.length || /[\s.,;:!?…»"')\]-]/u.test(debut[a.length]));
+  if (accroche && !repetee) parties.push(accroche);
+  if (legende) parties.push(legende);
+  // Hashtags déjà présents dans le texte, même entourés de ponctuation
+  // (« (#Douala) », « #Ndolé! ») (N1) ; le texte lui-même n'est pas modifié.
+  const deja = new Set([...`${accroche}\n${legende}`.matchAll(/#([^\s#]+)/gu)].map((m) => cle(m[1])).filter(Boolean));
+  const tags = [];
+  for (const brut of Array.isArray(post?.hashtags) ? post.hashtags : []) {
+    if (typeof brut !== "string") continue;
+    const corps = corpsTag(brut);
+    if (!/[^\p{P}\p{Z}]/u.test(corps)) continue; // « # », « ## », « #!! » : marqueur sans contenu (N2)
+    if (deja.has(cle(corps))) continue;
+    deja.add(cle(corps));
+    tags.push(`#${corps}`);
+  }
+  if (tags.length) parties.push(tags.join(" "));
+  return parties.join("\n\n");
+}
+// Sujet du calendrier : l'accroche sur une seule ligne, 300 unités au plus
+// (limite du serveur, comptée en UTF-16), coupée sans jamais casser un
+// caractère (emoji) ; le texte complet est dans la légende.
+function sujetCalendrier(post) {
+  const s = (typeof post?.accroche === "string" ? post.accroche : "").replace(/\s+/g, " ").trim();
+  if (s.length <= 300) return s;
+  let coupe = "";
+  for (const c of s) { if (coupe.length + c.length > 299) break; coupe += c; }
+  return `${coupe}…`;
+}
+// ---- fin des fonctions pures F2b ----
+
+const LEGENDE_MAX = 5000; // limite du serveur (src/entrees.js)
+const demainMarque = () => demainCivil(state.profile?.fuseau, new Date());
+
+// Date par défaut du formulaire du calendrier : actualisée à chaque ouverture
+// (et au changement de marque), sauf si l'utilisateur l'a modifiée.
+let dateParDefaut = "";
+function majDateParDefaut() {
+  const champ = $("#cal-date");
+  if (!champ || (champ.value && champ.value !== dateParDefaut)) return;
+  dateParDefaut = demainMarque();
+  champ.value = dateParDefaut;
+}
+
+async function planifierDepuisStudio(p) {
+  const legende = texteCalendrier(p);
+  if (legende.length > LEGENDE_MAX) {
+    toast(`Texte trop long pour le calendrier (${legende.length} caractères, ${LEGENDE_MAX} au plus) : rien n'a été ajouté. Raccourcissez-le avant de le planifier.`);
+    return;
+  }
+  try {
+    await api("/api/calendar", { date: demainMarque(), plateforme: p.plateforme, format: p.format, sujet: sujetCalendrier(p), legende });
+    toast("Planifié pour demain");
+  } catch (err) {
+    toast(err.message);
+  }
 }
 
 function renderStudio(r) {
@@ -486,7 +578,7 @@ function renderStudio(r) {
           el("dt", {}, "CTA"), el("dd", {}, p.appel_a_l_action)),
         el("div", { class: "actions", style: "display:flex;gap:8px;margin-top:12px" },
           el("button", { class: "btn small", onclick: () => copy(full) }, "Copier"),
-          el("button", { class: "btn small gold", onclick: async () => { await api("/api/calendar", { date: tomorrow(), plateforme: p.plateforme, format: p.format, sujet: p.accroche }); toast("Planifié pour demain"); } }, "+ Calendrier")));
+          el("button", { class: "btn small gold", onclick: () => planifierDepuisStudio(p) }, "+ Calendrier")));
     })),
     r.script_video.length ? el("div", { class: "panel", style: "margin-top:14px" },
       el("h3", { class: "sub", style: "margin-top:0" }, "Script vidéo"),
@@ -645,6 +737,7 @@ let calendarItems = [];
 
 async function renderCalendar() {
   void majEtatLien(); // V-07 : état du lien de validation de la marque affichée
+  majDateParDefaut(); // D9 : « demain » de la marque active, à chaque ouverture
   const [items, drafts] = await Promise.all([api("/api/data/calendar"), api("/api/data/drafts")]);
   calendarItems = items;
   const start = new Date();
@@ -869,7 +962,7 @@ const PROFILE_FIELDS = [
   ["activite", "Activité"], ["niche", "Niche"], ["ton_de_marque", "Ton de marque"],
   ["plateformes", "Plateformes (une par ligne)"], ["objectifs", "Objectifs (un par ligne)"], ["regles", "Règles à respecter (une par ligne)"],
   ["concurrents", "Concurrents à surveiller (un par ligne)"], ["mots_cles_veille", "Mots-clés de veille (un par ligne)"],
-  ["heure_reveil", "Heure de réveil"],
+  ["heure_reveil", "Heure de réveil"], ["fuseau", "Fuseau horaire (identifiant IANA, ex. Africa/Douala ; vide = Africa/Douala)"],
 ];
 
 async function renderProfile() {
@@ -1405,7 +1498,7 @@ async function boot() {
     $("#mode").textContent = err.indisponible ? "Indisponible" : "Hors ligne";
     if (err.indisponible) return; // V-12 : rien n'est chargé tant que les données sont indisponibles
   }
-  $("#cal-date").value = tomorrow();
+  majDateParDefaut();
   initAlarm();
   initVision();
   state.inbox = await api("/api/data/inbox").catch(() => []);

@@ -84,8 +84,15 @@ export function publicationManuelle(body) {
 
 // ---------------------------------------------------------------------------
 // Profil (champs du formulaire public/app.js PROFILE_FIELDS, plus ceux des
-// profils d'origine : site_web, langue, fuseau)
+// profils d'origine : site_web, langue)
 // ---------------------------------------------------------------------------
+// F2b (D9) : fuseau de la marque, identifiant IANA reconnu (ex. Africa/Douala),
+// ou vide (fuseau par défaut de l'interface, Africa/Douala). Même règle que
+// public/app.js fuseauValide.
+export function fuseauValide(fuseau) {
+  if (typeof fuseau !== "string" || !/^(UTC|[A-Za-z_]+(\/[A-Za-z0-9_+-]+){1,2})$/.test(fuseau)) return false;
+  try { new Intl.DateTimeFormat("en-US", { timeZone: fuseau }); return true; } catch { return false; }
+}
 const liste = z.array(ligne(300)).max(50);
 const Profil = z.strictObject({
   prenom: ligne(100),
@@ -101,7 +108,7 @@ const Profil = z.strictObject({
   mots_cles_veille: liste,
   site_web: ligne(500),
   langue: ligne(50),
-  fuseau: ligne(100),
+  fuseau: ligne(100).refine((s) => s === "" || fuseauValide(s)),
   heure_reveil: HEURE,
 }).partial();
 export const profil = (body) => valider(Profil, body, "Profil refusé");
