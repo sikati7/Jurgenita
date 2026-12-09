@@ -121,10 +121,16 @@ const ReponseCommunaute = z.strictObject({
 });
 export const reponseCommunaute = (body) => valider(ReponseCommunaute, body, "Réponse refusée");
 
-// Avis Google : accounts/…/locations/…/reviews/…, sous l'établissement configuré.
+// Avis Google : accounts/…/locations/…/reviews/…, sous l'établissement de la
+// marque active (F2a). L'établissement est toujours fourni explicitement par
+// l'appelant (brands.config(marque).googleBusinessLocation, V-03) : aucune
+// valeur par défaut, jamais la variable d'environnement brute. Établissement
+// absent ou mal formé : invérifiable, donc refusé.
+const EMPLACEMENT_GOOGLE = /^accounts\/[A-Za-z0-9_-]{1,100}\/locations\/[A-Za-z0-9_-]{1,100}$/;
 const NOM_AVIS = /^accounts\/[A-Za-z0-9_-]{1,100}\/locations\/[A-Za-z0-9_-]{1,100}\/reviews\/[A-Za-z0-9_-]{1,200}$/;
-export function nomAvisValide(name, location = process.env.GOOGLE_BUSINESS_LOCATION) {
-  return typeof name === "string" && NOM_AVIS.test(name) && typeof location === "string" && location !== "" && name.startsWith(`${location}/reviews/`);
+export const emplacementGoogleValide = (location) => typeof location === "string" && EMPLACEMENT_GOOGLE.test(location);
+export function nomAvisValide(name, location) {
+  return typeof name === "string" && NOM_AVIS.test(name) && emplacementGoogleValide(location) && name.startsWith(`${location}/reviews/`);
 }
 
 // ---------------------------------------------------------------------------

@@ -280,7 +280,14 @@ const routes = {
     body = entrees.reponseCommunaute(body); // V-14 : réseau, référence et message contrôlés avant tout appel
     if (body.reseau === "google") {
       if (!sources.googleState().avis_autorises) throw fail(400, "Avis Google non connectés (reconnectez Google depuis Profil → Connexions)");
-      await google.replyReview(body.ref, body.message);
+      // F2a : la réponse est liée à la marque active. Son établissement vient
+      // de ses accès, ou du .env uniquement s'il lui est associé (V-03) ; il
+      // doit être configuré, bien formé, et l'avis doit lui appartenir.
+      const location = brands.config(brand).googleBusinessLocation;
+      if (!location) throw fail(400, "Aucun établissement Google n'est configuré pour cette marque (Profil → Connexions) : rien n'a été envoyé.");
+      if (!entrees.emplacementGoogleValide(location)) throw fail(400, "L'établissement Google configuré pour cette marque est mal formé (attendu : accounts/…/locations/…) : rien n'a été envoyé.");
+      if (!entrees.nomAvisValide(body.ref, location)) throw fail(400, "Cet avis n'appartient pas à l'établissement Google de cette marque : rien n'a été envoyé.");
+      await google.replyReview(location, body.ref, body.message);
       return { ok: true };
     }
     const cfg = brands.config(brand).meta;

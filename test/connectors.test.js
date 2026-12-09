@@ -124,7 +124,7 @@ test("Google : avis lus avec leur note, réponse publiée sur le bon avis", asyn
   const [review] = await google.reviews("accounts/1/locations/2");
   assert.equal(review.note, 2);
   assert.equal(review.type, "avis");
-  await google.replyReview(review.ref, "Merci Lina");
+  await google.replyReview("accounts/1/locations/2", review.ref, "Merci Lina");
   const call = lastCall(/\/reply$/);
   assert.equal(call.options.method, "PUT");
   assert.equal(JSON.parse(call.options.body).comment, "Merci Lina");
