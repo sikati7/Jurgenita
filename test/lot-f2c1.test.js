@@ -400,8 +400,9 @@ process.on("exit", () => { ecrire(process.env.F2C1_RAPPORT, JSON.stringify({ ev,
     const res = JSON.parse(fs.readFileSync(rapport, "utf8"));
     assert.deepEqual(res.ev, [], "aucune écriture, connexion ni processus");
     // Lectures : uniquement les sources chargées par Node (le module, entrees.js, zod) — jamais data/.
+    // Selon la version de Node, le chargeur de modules lit les sources par des fonctions fs espionnables
+    // (Node 22) ou internes (Node 20) : une liste vide est donc acceptée, chaque lecture observée est vérifiée.
     const sources = res.lectures.map((p) => (p.startsWith("file:") ? fileURLToPath(p) : p));
-    assert.ok(sources.length > 0);
     for (const p of sources) {
       const rel = path.relative(root, p).split(path.sep).join("/");
       assert.ok(rel === "src/temps.js" || rel === "src/entrees.js" || rel.startsWith("node_modules/zod/"), `lecture inattendue : ${rel}`);
