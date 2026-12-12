@@ -465,9 +465,10 @@ test("F2c-1 T14 : parité avec demainCivil et fuseauValide de public/app.js", ()
 });
 
 // ---------------------------------------------------------------------------
-// T15 — aucun branchement sur le code de production
+// T15 — branchement sur le code de production limité à une liste fermée
+// (F2c-2 : programmateur, approbation, serveur ; jamais l'interface public/)
 // ---------------------------------------------------------------------------
-test("F2c-1 T15 : aucun fichier de production n'importe encore src/temps.js", () => {
+test("F2c-1 T15 : seuls server.js, src/approbation.js et src/publisher.js importent src/temps.js (jamais public/)", () => {
   const fichiers = [path.join(root, "server.js")];
   const parcourir = (dir) => {
     for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -478,7 +479,24 @@ test("F2c-1 T15 : aucun fichier de production n'importe encore src/temps.js", ()
   };
   parcourir(path.join(root, "src"));
   parcourir(path.join(root, "public"));
-  for (const f of fichiers) assert.ok(!/temps\.js/.test(fs.readFileSync(f, "utf8")), path.relative(root, f));
+  const AUTORISES = new Map([
+    ["server.js", /^const \{ fuseauMarque \} = await import\("\.\/src\/temps\.js"\);$/m],
+    ["src/approbation.js", /^import \{ instantCivil, ErreurTemps \} from "\.\/temps\.js";$/m],
+    ["src/publisher.js", /^import \{ fuseauMarque \} from "\.\/temps\.js";$/m],
+  ]);
+  const importeurs = [];
+  for (const f of fichiers) {
+    const rel = path.relative(root, f).split(path.sep).join("/");
+    const src = fs.readFileSync(f, "utf8");
+    if (!/temps\.js/.test(src)) continue;
+    importeurs.push(rel);
+    assert.ok(AUTORISES.has(rel), `import non autorisé de temps.js : ${rel}`);
+    assert.ok(!rel.startsWith("public/"), rel);
+    // Un seul chemin vers temps.js dans le code (chaîne), et c'est l'import attendu.
+    assert.equal(src.match(/["'`][^"'`\n]*temps\.js["'`]/g)?.length ?? 0, 1, rel);
+    assert.match(src, AUTORISES.get(rel), rel);
+  }
+  assert.deepEqual(importeurs.sort(), [...AUTORISES.keys()].sort(), "liste fermée exacte");
   assert.ok(fichiers.length > 20);
 });
 

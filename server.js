@@ -79,6 +79,16 @@ process.on("exit", () => verrouInstance.liberer());
 for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, () => process.exit(0));
 const security = await import("./src/security.js");
 const approbation = await import("./src/approbation.js");
+const { fuseauMarque } = await import("./src/temps.js");
+
+// F2c-2 : fuseau de programmation d'une marque. Profil lisible sans fuseau
+// valide → Africa/Douala (D-a) ; profil illisible → refus (rien n'est écrit),
+// jamais de repli (Q2).
+function fuseauProgrammation(marque) {
+  const profil = store.read("profile", marque);
+  if (!profil || typeof profil !== "object" || Array.isArray(profil)) throw fail(409, "Profil de la marque illisible : rien n'a été modifié.");
+  return fuseauMarque(profil.fuseau);
+}
 const entrees = await import("./src/entrees.js");
 const google = await import("./src/connectors/google.js");
 const meta = await import("./src/connectors/meta.js");
@@ -180,9 +190,11 @@ function publicError(err) {
   return { status: 500, erreur: `Erreur interne (réf. ${ref}). Le détail est dans le journal du serveur.`, log: true, ref };
 }
 
+// Renvoie false si l'envoi a échoué (F2c-2 : un signalement non délivré est
+// réessayé au passage suivant) ; rien si Telegram n'est pas configuré.
 const notify = async (text) => {
   if (!telegram.ready()) return;
-  try { await telegram.send(text); } catch (err) { console.error("[telegram]", err.message); }
+  try { await telegram.send(text); return true; } catch (err) { console.error("[telegram]", err.message); return false; }
 };
 
 // Briefing pour Telegram : un message par marque, pas plus d'une fois par jour.
@@ -313,6 +325,22 @@ const routes = {
     const aEnregistrer = approbation.appliquerChangements(item, changes);
     // V-07 : un contenu soumis au client doit avoir une image qu'il peut voir (https ou aucune).
     const apres = { ...item, ...aEnregistrer };
+    // F2c-2 (D-d, Q1) : date et heure valides dans le fuseau de la marque, sinon
+    // refus de TOUTE la modification (aucune heure de remplacement, rien d'écrit) :
+    // - approbation ou envoi au client demandés ;
+    // - date/heure modifiées d'un contenu approuvé ou en validation ;
+    // - approbation retirée par la modification (V-08 : retour automatique en
+    //   validation ou en brouillon) : jamais d'approbation invalide conservée.
+    const demande = ["approuvé", "en validation"].includes(changes.statut);
+    const retrait = item.statut === "approuvé" && !("statut" in changes) && apres.statut !== "approuvé";
+    const dateChangee = ["approuvé", "en validation"].includes(apres.statut) && ("date" in changes || "heure" in changes);
+    if (demande || retrait || dateChangee) {
+      const p = approbation.programmation(apres, fuseauProgrammation(brand));
+      if (!p.ok) {
+        const quoi = retrait ? "Modification refusée (elle retire l'approbation)" : apres.statut === "approuvé" ? "Contenu non approuvé" : "Contenu non envoyé en validation";
+        throw fail(400, `${quoi} : ${approbation.libelleProbleme(p.code)}. Indiquez une date et une heure de publication valides. Rien n'a été modifié.`);
+      }
+    }
     if (apres.statut === "en validation" && !approbation.imageAffichable(apres.image_url)) {
       throw fail(400, "Pour être soumis au client, le visuel doit être une adresse https (ou être retiré) : sinon le client ne le verrait pas avant de l'approuver. Rien n'a été modifié.");
     }
@@ -436,6 +464,10 @@ function decisionClient(marque, body) {
   // V-07 : une image que le client ne peut pas voir ne peut pas être approuvée.
   if (body.decision === "approuver" && !approbation.imageAffichable(item.image_url)) {
     return refus(409, "Ce contenu ne peut pas être approuvé : son visuel ne peut pas être affiché. Demandez une modification à votre agence.");
+  }
+  // F2c-2 (D-d) : jamais d'approbation sans date et heure de publication valides.
+  if (body.decision === "approuver" && !approbation.programmation(item, fuseauProgrammation(marque.id)).ok) {
+    return refus(409, "Ce contenu ne peut pas être approuvé : sa date et son heure de publication ne sont pas définies correctement. Demandez une modification à votre agence.");
   }
   const commentaire = String(body.commentaire || "").slice(0, 2000);
   const decision = body.decision === "approuver" ? "approuver" : "modifier";
@@ -777,6 +809,23 @@ try {
 // démarrage) → « à vérifier », jamais republiées automatiquement.
 for (const r of store.indisponibilite() ? [] : publisher.recupererPublicationsInterrompues()) {
   console.warn(`  ⚠ ${r.nom} — publication interrompue sur ${r.plateforme} (« ${r.sujet} ») : vérifiez si elle est en ligne avant toute nouvelle tentative (Calendrier).`);
+}
+
+// F2c-2 (D-c) : rapport des contenus approuvés touchés par le nouveau calcul de
+// programmation, produit ICI, avant l'ouverture des points d'écoute et avant la
+// création du programmateur (plus bas) : aucun contenu ne part avant ce rapport.
+// Lecture seule : aucun statut ni fichier n'est modifié.
+if (store.indisponibilite()) {
+  console.warn("  ⚠ Programmation (F2c-2) : rapport non produit (données indisponibles ; le programmateur est suspendu).");
+} else {
+  try {
+    const fuseauProcessus = new Intl.DateTimeFormat().resolvedOptions().timeZone || "inconnu";
+    const r = approbation.rapportProgrammation(approbation.donneesRapport((n, b) => store.read(n, b)), new Date(), fuseauProcessus, (profil) => fuseauMarque(profil.fuseau));
+    (r.lignes.length ? console.warn : console.log)(`  ${r.lignes.length ? "⚠ " : ""}${r.entete}`);
+    for (const l of r.lignes) console.warn(`    ${l}`);
+  } catch (err) {
+    console.warn(`  ⚠ Programmation (F2c-2) : rapport impossible (${safeForLog(err)}).`);
+  }
 }
 
 // Connexion non autorisée sur un point d'écoute : coupée dès son ouverture,

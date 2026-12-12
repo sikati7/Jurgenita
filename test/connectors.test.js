@@ -199,7 +199,7 @@ test("Publication programmée : publie, signale le manuel et les échecs", async
     { id: "p6", demo: true, date: "2026-01-01", heure: "10:00", plateforme: "Facebook", format: "Post", sujet: "F", legende: "f", image_url: "", statut: "approuvé" },
   ], BRAND);
   const messages = [];
-  await publisher.tick(async (m) => messages.push(m), new Date("2026-06-01T12:00:00"));
+  await publisher.tick(async (m) => messages.push(m), new Date("2026-06-01T12:00:00Z"));
   const byId = Object.fromEntries(sources.calendar(BRAND).map((x) => [x.id, x]));
   assert.equal(byId.p1.statut, "publié");
   assert.equal(byId.p1.post_id, "ig_post_1");

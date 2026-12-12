@@ -74,7 +74,7 @@ const contenu = (id, plateforme = "Facebook", extra = {}) => {
   return x.statut === "approuvé" && !("approbation" in extra) ? { ...x, approbation: nouvelleApprobation(x, "agence") } : x;
 };
 const etat = (id) => sources.calendar(BRAND).find((x) => x.id === id);
-const MAINTENANT = new Date("2026-06-01T12:00:00");
+const MAINTENANT = new Date("2026-06-01T12:00:00Z");
 
 beforeEach(() => {
   Object.assign(reseau, { mode: "ok", attente: 0, appels: [] });

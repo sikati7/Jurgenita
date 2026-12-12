@@ -245,7 +245,7 @@ test("A14 : même empreinte mais date différente → l'approbation est retirée
   store.write("calendar", sources.calendar(BRAND).filter((x) => !x.demo).map((x) => (x.id === p1 ? { ...x, date: "2027-12-31" } : x)), BRAND);
   await operation({ operation: "restauration", sauvegarde: r.sauvegarde_creee });
   assert.notEqual(item(p1).statut, "approuvé");
-  await publisher.tick(async () => {}, new Date("2026-06-01T12:00:00"));
+  await publisher.tick(async () => {}, new Date("2026-06-01T12:00:00Z"));
   assert.equal(reseau.appels, 0);
 });
 

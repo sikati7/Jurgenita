@@ -221,7 +221,7 @@ test("V-08 : publication manuelle après modification → refusée, aucune modif
 // ---------- Publication (programmateur et « Publier maintenant », Meta simulé) ----------
 
 const HIER = "2026-01-01";
-const MAINTENANT = new Date("2026-06-01T12:00:00");
+const MAINTENANT = new Date("2026-06-01T12:00:00Z");
 const base8 = (id, extra = {}) => ({ id, date: HIER, heure: "10:00", plateforme: "Facebook", format: "Post", sujet: `Sujet ${id}`, legende: `Légende ${id}`, image_url: "", statut: "approuvé", ...extra });
 const etat = (id) => sources.calendar(BRAND).find((x) => x.id === id);
 
