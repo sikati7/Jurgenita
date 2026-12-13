@@ -70,7 +70,11 @@ Règles communes :
   depuis PostgreSQL 13 : **aucune extension** à installer) ;
 - toutes les clés étrangères sont en `ON DELETE RESTRICT` : rien n'est
   supprimé en cascade ; une agence ou un client référencés ne peuvent pas
-  être supprimés ;
+  être supprimés. Code d'erreur d'un tel refus : `23001`
+  (`restrict_violation`) depuis PostgreSQL 18, `23503` auparavant ; une
+  référence vers une ligne absente ou vers le client d'une autre agence
+  reste `23503` (`foreign_key_violation`) sur toutes les versions. Le code
+  applicatif futur devra traiter les deux cas ;
 - `updated_at` est imposé par un déclencheur à chaque modification (il ne
   peut pas être antidaté) ;
 - le rattachement d'une ligne à son agence (`agency_id` de
@@ -197,8 +201,8 @@ répétée est refusée.
   sans conversion par le fuseau de Node.js (`TZ`) ; la même commande donne
   le même affichage quel que soit le fuseau du poste.
 - **Empreintes** : table `jurgenita_migrations_empreintes (nom, sha256,
-  enregistree_le)`. L'empreinte SHA-256 du fichier (fins de ligne
-  normalisées : un poste Windows en CRLF donne la même empreinte) est
+  enregistree_le)`. L'empreinte SHA-256 du fichier (fins de ligne CRLF
+  ramenées à LF ; un retour chariot isolé n'est pas normalisé) est
   enregistrée **dans la même transaction** que la migration, et retirée
   avec son retour arrière. Avant toute exécution, montée comme descente,
   l'outil compare le disque à la base et **refuse tout** (code `EMPREINTE`,
@@ -206,6 +210,11 @@ répétée est refusée.
   d'empreinte, a disparu du disque, ou si une empreinte n'a pas
   d'historique. Une migration appliquée ne se modifie pas : on en écrit une
   nouvelle.
+- Fins de ligne : `.gitattributes` impose `eol=lf` aux fichiers
+  `migrations/*.sql`. Sous Windows (Git avec `core.autocrlf`), ils sont
+  donc extraits en LF comme ailleurs : le SQL envoyé à PostgreSQL (corps
+  des fonctions compris) est identique octet pour octet sur tous les
+  systèmes (vérifié par le test D17 : ni CR, ni BOM, UTF-8 valide).
 - Verrou : un verrou consultatif propre à JURGENITA est pris pour la durée
   de l'opération ; une seconde opération simultanée est refusée aussitôt
   (code `VERROU`) au lieu d'attendre. Le verrou de `node-pg-migrate` reste

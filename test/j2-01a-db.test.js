@@ -455,13 +455,25 @@ test("D14 — A5 : configuration des migrations (adresse dédiée, délais longs
     (e) => e instanceof ErreurConfigurationBase && !e.message.includes(MDP) && (/DATABASE_MIGRATION_URL/.test(e.message) || /sslmode=disable/.test(e.message)));
 });
 
+const EMPREINTE_0001 = "19fe5ee50d2bb1246be0373169a3dac962b396c4f17423dc6c04d9bf8db28470";
+
 test("D15 — A6 : empreinte des migrations (valeur figée de 0001, fins de ligne normalisées)", () => {
+  // Contenu tel qu'extrait sur CE système (LF attendu partout, voir D17).
   const contenu = fs.readFileSync(path.join(DOSSIER_MIGRATIONS, "0001_socle-agences.sql"), "utf8");
   // Toute modification de 0001 après son application doit être volontaire :
   // ce test échoue si le fichier change (et l'outil refuserait la base existante).
-  assert.equal(empreinteMigration(contenu), "19fe5ee50d2bb1246be0373169a3dac962b396c4f17423dc6c04d9bf8db28470");
-  assert.equal(empreinteMigration(contenu), crypto.createHash("sha256").update(contenu.replace(/\r\n/g, "\n")).digest("hex"));
-  assert.equal(empreinteMigration(contenu.replace(/\n/g, "\r\n")), empreinteMigration(contenu), "CRLF (Windows) = LF");
+  assert.equal(empreinteMigration(contenu), EMPREINTE_0001);
+  // Variantes construites à partir d'une base LF explicite : convertir un
+  // texte déjà en CRLF produirait « \r\r\n », qui n'est pas une fin de ligne
+  // Windows (cause de l'échec du run CI n° 65 sous Windows).
+  const lf = contenu.replace(/\r\n/g, "\n");
+  const crlf = lf.replace(/\n/g, "\r\n");
+  assert.ok(!lf.includes("\r") && crlf.split("\r\n").length === lf.split("\n").length, "variantes LF et CRLF bien formées");
+  assert.equal(empreinteMigration(lf), EMPREINTE_0001, "LF");
+  assert.equal(empreinteMigration(crlf), EMPREINTE_0001, "CRLF (Windows) = LF");
+  assert.equal(empreinteMigration(lf), crypto.createHash("sha256").update(lf).digest("hex"), "SHA-256 du texte LF en UTF-8");
+  // Un retour chariot isolé n'est pas une fin de ligne : il change l'empreinte.
+  assert.notEqual(empreinteMigration(lf.replace("\n", "\r\r\n")), EMPREINTE_0001);
   assert.notEqual(empreinteMigration(`${contenu} `), empreinteMigration(contenu), "un seul caractère change l'empreinte");
   assert.notEqual(empreinteMigration(contenu.replace("RESTRICT", "CASCADE")), empreinteMigration(contenu));
   assert.match(empreinteMigration(""), /^[0-9a-f]{64}$/);
@@ -485,4 +497,19 @@ test("D16 — A7 : retour arrière refusé sans identification exacte de la base
   await assert.rejects(executerMigrations({ config: c, direction: "down", cible: "127.0.0.1:1/base_test", journal: () => {} }), (err) => err.code === "ECONNREFUSED");
   // La montée n'exige pas de cible.
   await assert.rejects(executerMigrations({ config: c, direction: "up", journal: () => {} }), (err) => err.code === "ECONNREFUSED");
+});
+
+test("D17 — migrations SQL extraites en LF sur tous les systèmes (.gitattributes), sans BOM", () => {
+  // .gitattributes impose eol=lf aux migrations : Windows (core.autocrlf)
+  // ne les convertit plus en CRLF. Le SQL envoyé à PostgreSQL (corps des
+  // fonctions compris) et l'empreinte sont ainsi identiques octet pour octet
+  // sous Linux, macOS et Windows.
+  const attributs = fs.readFileSync(path.join(racine, ".gitattributes"), "utf8").split(/\r?\n/).map((l) => l.trim());
+  assert.ok(attributs.includes("migrations/*.sql text eol=lf"), ".gitattributes : migrations/*.sql text eol=lf");
+  for (const nom of fs.readdirSync(DOSSIER_MIGRATIONS).filter((n) => n.endsWith(".sql"))) {
+    const octets = fs.readFileSync(path.join(DOSSIER_MIGRATIONS, nom));
+    assert.ok(!(octets[0] === 0xef && octets[1] === 0xbb && octets[2] === 0xbf), `${nom} : pas de BOM UTF-8`);
+    assert.equal(octets.indexOf(0x0d), -1, `${nom} : aucun retour chariot (fichier extrait en LF)`);
+    assert.equal(Buffer.from(octets.toString("utf8"), "utf8").compare(octets), 0, `${nom} : UTF-8 valide`);
+  }
 });

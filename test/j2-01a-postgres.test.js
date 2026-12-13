@@ -55,8 +55,12 @@ let client; // connexion de travail, search_path = schéma jetable
 async function sql(texte, valeurs) {
   return client.query(texte, valeurs);
 }
-// Attend une violation précise : code SQLSTATE et nom de contrainte.
-async function refuse(texte, valeurs, code, contrainte) {
+// Version du serveur de test (server_version_num), lue dans before().
+let VERSION_SERVEUR = 0;
+
+// Attend une violation précise : code SQLSTATE, nom de contrainte et, pour
+// une clé étrangère, table qui porte la contrainte (table « enfant »).
+async function refuse(texte, valeurs, code, contrainte, table) {
   await sql("SAVEPOINT essai");
   try {
     await sql(texte, valeurs);
@@ -65,14 +69,35 @@ async function refuse(texte, valeurs, code, contrainte) {
     if (err instanceof assert.AssertionError) throw err;
     assert.equal(err.code, code, `${texte} → ${err.message}`);
     if (contrainte) assert.equal(err.constraint, contrainte, err.message);
+    if (table) assert.equal(err.table, table, err.message);
   } finally {
     await sql("ROLLBACK TO SAVEPOINT essai");
   }
 }
 
+// Clés étrangères : deux refus distincts.
+// - Côté enfant (INSERT ou UPDATE d'une référence vers une ligne absente, ou
+//   vers le client d'une autre agence) : foreign_key_violation, 23503.
+// - Côté parent (DELETE, ou changement de clé, d'une ligne encore
+//   référencée) : le code dépend de l'action DÉCLARÉE sur la clé.
+//   * NO ACTION : 23503 quelle que soit la version.
+//   * RESTRICT : restrict_violation, 23001, depuis PostgreSQL 18 ; les
+//     versions antérieures signalaient 23503 pour RESTRICT aussi.
+//   Le code attendu est donc unique pour un serveur donné ; l'action
+//   déclarée de chaque clé est vérifiée dans le catalogue (P7).
+const VIOLATION_CLE = "23503";
+const codeRestrict = () => (VERSION_SERVEUR >= 180000 ? "23001" : "23503");
+// Refus côté parent d'une clé RESTRICT : rien n'est supprimé ni modifié.
+async function refuseRestrict(texte, valeurs, contrainte, tableEnfant, tableParent, id) {
+  await refuse(texte, valeurs, codeRestrict(), contrainte, tableEnfant);
+  assert.equal((await sql(`SELECT count(*)::int AS n FROM ${tableParent} WHERE id = $1`, [id])).rows[0].n, 1, `${tableParent} ${id} intact`);
+}
+
 before(async () => {
   if (motif) return;
   client = await ouvrirClient(configTest);
+  VERSION_SERVEUR = Number((await client.query("SELECT current_setting('server_version_num') AS v")).rows[0].v);
+  assert.ok(VERSION_SERVEUR >= 130000, `version du serveur de test : ${VERSION_SERVEUR}`);
   await client.query(`CREATE SCHEMA "${SCHEMA}"`);
   await client.query(`SET search_path TO "${SCHEMA}"`);
 });
@@ -210,14 +235,14 @@ test("P4 — appartenances : rôles autorisés, unicité agence/utilisateur, cl�
     await sql("INSERT INTO agency_memberships (agency_id, user_id, role) VALUES ($1, $2, 'admin')", [a, u]);
     await refuse("INSERT INTO agency_memberships (agency_id, user_id, role) VALUES ($1, $2, 'member')", [a, u], "23505", "agency_memberships_agency_user_key");
     const inconnu = crypto.randomUUID();
-    await refuse("INSERT INTO agency_memberships (agency_id, user_id) VALUES ($1, $2)", [inconnu, u], "23503", "agency_memberships_agency_fk");
-    await refuse("INSERT INTO agency_memberships (agency_id, user_id) VALUES ($1, $2)", [a, inconnu], "23503", "agency_memberships_user_fk");
+    await refuse("INSERT INTO agency_memberships (agency_id, user_id) VALUES ($1, $2)", [inconnu, u], VIOLATION_CLE, "agency_memberships_agency_fk", "agency_memberships");
+    await refuse("INSERT INTO agency_memberships (agency_id, user_id) VALUES ($1, $2)", [a, inconnu], VIOLATION_CLE, "agency_memberships_user_fk", "agency_memberships");
     // Un même utilisateur peut appartenir à une autre agence.
     const b = (await sql("INSERT INTO agencies (name, slug) VALUES ('B', 'agence-b') RETURNING id")).rows[0].id;
     await sql("INSERT INTO agency_memberships (agency_id, user_id, role) VALUES ($1, $2, 'member')", [b, u]);
     // Suppression d'un utilisateur ou d'une agence référencés : refusée (pas de cascade).
-    await refuse("DELETE FROM users WHERE id = $1", [u], "23503", "agency_memberships_user_fk");
-    await refuse("DELETE FROM agencies WHERE id = $1", [a], "23503", "agency_memberships_agency_fk");
+    await refuseRestrict("DELETE FROM users WHERE id = $1", [u], "agency_memberships_user_fk", "agency_memberships", "users", u);
+    await refuseRestrict("DELETE FROM agencies WHERE id = $1", [a], "agency_memberships_agency_fk", "agency_memberships", "agencies", a);
     // Une appartenance ne change jamais d'agence.
     await refuse("UPDATE agency_memberships SET agency_id = $1 WHERE agency_id = $2 AND user_id = $3", [b, a, u], "23000");
   } finally {
@@ -242,7 +267,7 @@ test("P5 — agences, clients, marques : slugs uniques dans leur agence, formats
     await refuse("INSERT INTO clients (agency_id, name, slug) VALUES ($1, 'Doublon', 'acme')", [a], "23505", "clients_agency_slug_key");
     await refuse("INSERT INTO clients (agency_id, name, slug, contact_email) VALUES ($1, 'C', 'c2', 'Contact@Acme.invalid')", [a], "23514", "clients_contact_email_check");
     await refuse("INSERT INTO clients (agency_id, name, slug, status) VALUES ($1, 'C', 'c3', 'perdu')", [a], "23514", "clients_status_check");
-    await refuse("INSERT INTO clients (agency_id, name, slug) VALUES ($1, 'C', 'c4')", [crypto.randomUUID()], "23503", "clients_agency_fk");
+    await refuse("INSERT INTO clients (agency_id, name, slug) VALUES ($1, 'C', 'c4')", [crypto.randomUUID()], VIOLATION_CLE, "clients_agency_fk", "clients");
 
     await sql("INSERT INTO brands (agency_id, client_id, name, slug) VALUES ($1, $2, 'Marque', 'resto-fictif')", [a, ca]);
     await refuse("INSERT INTO brands (agency_id, client_id, name, slug) VALUES ($1, $2, 'Doublon', 'resto-fictif')", [a, ca], "23505", "brands_agency_slug_key");
@@ -262,21 +287,26 @@ test("P6 — intégrité agence → client → marque : aucune marque rattachée
     const clientB = (await sql("INSERT INTO clients (agency_id, name, slug) VALUES ($1, 'Client B', 'client-b') RETURNING id", [b])).rows[0].id;
 
     // Marque déclarée dans l'agence A mais rattachée au client de B : refusée.
-    await refuse("INSERT INTO brands (agency_id, client_id, name, slug) VALUES ($1, $2, 'Intruse', 'intruse')", [a, clientB], "23503", "brands_client_same_agency_fk");
+    await refuse("INSERT INTO brands (agency_id, client_id, name, slug) VALUES ($1, $2, 'Intruse', 'intruse')", [a, clientB], VIOLATION_CLE, "brands_client_same_agency_fk", "brands");
     // Client inexistant : refusé aussi.
-    await refuse("INSERT INTO brands (agency_id, client_id, name, slug) VALUES ($1, $2, 'M', 'm')", [a, crypto.randomUUID()], "23503", "brands_client_same_agency_fk");
+    await refuse("INSERT INTO brands (agency_id, client_id, name, slug) VALUES ($1, $2, 'M', 'm')", [a, crypto.randomUUID()], VIOLATION_CLE, "brands_client_same_agency_fk", "brands");
 
     const marque = (await sql("INSERT INTO brands (agency_id, client_id, name, slug) VALUES ($1, $2, 'Marque A', 'marque-a') RETURNING id", [a, clientA])).rows[0].id;
     // Déplacer la marque vers le client de B, ou vers l'agence B : refusé.
-    await refuse("UPDATE brands SET client_id = $1 WHERE id = $2", [clientB, marque], "23503", "brands_client_same_agency_fk");
+    await refuse("UPDATE brands SET client_id = $1 WHERE id = $2", [clientB, marque], VIOLATION_CLE, "brands_client_same_agency_fk", "brands");
     await refuse("UPDATE brands SET agency_id = $1, client_id = $2 WHERE id = $3", [b, clientB, marque], "23000");
     // Déplacer le client (et donc ses marques) vers une autre agence : refusé.
     await refuse("UPDATE clients SET agency_id = $1 WHERE id = $2", [b, clientA], "23000");
     // Changer l'identifiant d'un client qui a des marques : refusé.
-    await refuse("UPDATE clients SET id = $1 WHERE id = $2", [crypto.randomUUID(), clientA], "23503", "brands_client_same_agency_fk");
-    // Supprimer un client qui a des marques, ou une agence qui a des clients : refusé.
-    await refuse("DELETE FROM clients WHERE id = $1", [clientA], "23503", "brands_client_same_agency_fk");
-    await refuse("DELETE FROM agencies WHERE id = $1", [b], "23503", "clients_agency_fk");
+    // (clé composite ON UPDATE RESTRICT)
+    await refuseRestrict("UPDATE clients SET id = $1 WHERE id = $2", [crypto.randomUUID(), clientA], "brands_client_same_agency_fk", "brands", "clients", clientA);
+    // Supprimer un client qui a des marques, ou une agence qui a des clients : refusé (ON DELETE RESTRICT).
+    await refuseRestrict("DELETE FROM clients WHERE id = $1", [clientA], "brands_client_same_agency_fk", "brands", "clients", clientA);
+    await refuseRestrict("DELETE FROM agencies WHERE id = $1", [b], "clients_agency_fk", "clients", "agencies", b);
+    // Témoin NO ACTION : changer l'identifiant d'une agence qui a des clients
+    // (clients_agency_fk sans ON UPDATE, donc NO ACTION) reste 23503, y
+    // compris sous PostgreSQL 18 : les deux codes ne sont pas confondus.
+    await refuse("UPDATE agencies SET id = $1 WHERE id = $2", [crypto.randomUUID(), b], VIOLATION_CLE, "clients_agency_fk", "clients");
 
     // Dans la même agence, rattacher la marque à un autre client est permis.
     const clientA2 = (await sql("INSERT INTO clients (agency_id, name, slug) VALUES ($1, 'Client A2', 'client-a2') RETURNING id", [a])).rows[0].id;
@@ -326,6 +356,19 @@ test("P7 — index sur les clés étrangères et les colonnes de recherche", opt
   }
   // Témoin : l'index (client_id) de brands ne couvre pas une clé de clients.
   assert.ok(!index.some((i) => i.tablename === "clients" && colonnesIndex(i).startsWith("client_id")));
+  // Actions déclarées, exactes : tout est RESTRICT à la suppression ; seule
+  // la clé composite des marques est RESTRICT au changement de clé, les
+  // autres sont NO ACTION (codes de refus attendus : voir codeRestrict).
+  const actions = (await sql(`
+    SELECT c.conname, c.confdeltype::text AS sup, c.confupdtype::text AS maj FROM pg_constraint c JOIN pg_namespace n ON n.oid = c.connamespace
+    WHERE c.contype = 'f' AND n.nspname = $1 ORDER BY 1`, [SCHEMA])).rows;
+  assert.deepEqual(actions, [
+    { conname: "agency_memberships_agency_fk", sup: "r", maj: "a" },
+    { conname: "agency_memberships_user_fk", sup: "r", maj: "a" },
+    { conname: "brands_agency_fk", sup: "r", maj: "a" },
+    { conname: "brands_client_same_agency_fk", sup: "r", maj: "r" },
+    { conname: "clients_agency_fk", sup: "r", maj: "a" },
+  ]);
   // Aucune suppression en cascade.
   const cascades = (await sql("SELECT conname FROM pg_constraint c JOIN pg_namespace n ON n.oid = c.connamespace WHERE n.nspname = $1 AND c.contype = 'f' AND (c.confdeltype = 'c' OR c.confupdtype = 'c')", [SCHEMA])).rows;
   assert.deepEqual(cascades, []);
