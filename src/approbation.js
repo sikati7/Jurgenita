@@ -13,6 +13,7 @@
 // - Le champ `approbation` n'est jamais accepté depuis une requête : il n'est
 //   posé que par ce module.
 import { createHash } from "node:crypto";
+import { instantCivil, ErreurTemps } from "./temps.js";
 
 export const CHAMPS_PUBLIABLES = ["plateforme", "format", "sujet", "legende", "image_url"];
 export const ORIGINES = ["client", "agence"];
@@ -145,4 +146,148 @@ export function visibleParClient(item) {
   if (item.statut === "modifs demandées") return item.decision_client?.decision === "modifier";
   if (item.statut === "approuvé" || item.statut === "publié") return item.approbation?.par === "client" && approbationValide(item);
   return false;
+}
+
+// ---------------------------------------------------------------------------
+// Programmation (F2c-2) : instant de publication d'un contenu, calculé dans le
+// fuseau de sa marque (src/temps.js). Fonctions sans effet de bord.
+// - Aucune heure de remplacement (D-d) : sans date ou sans heure valides, le
+//   contenu n'est pas programmable, il est signalé, jamais publié.
+// - Heure inexistante (passage à l'heure d'été) : première minute valide qui
+//   suit ; heure répétée : première occurrence (D-b).
+// La date et l'heure restent hors de l'empreinte d'approbation (ci-dessus).
+// ---------------------------------------------------------------------------
+export const PROBLEMES_PROGRAMMATION = Object.freeze({
+  DATE_ABSENTE: "DATE_ABSENTE",
+  HEURE_ABSENTE: "HEURE_ABSENTE",
+  DATE_HEURE_INVALIDE: "DATE_HEURE_INVALIDE",
+  HORS_DOMAINE: "HORS_DOMAINE",
+  FUSEAU_INCOHERENT: "FUSEAU_INCOHERENT",
+});
+
+const FORME_DATE = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/;
+const FORME_HEURE = /^([01][0-9]|2[0-3]):[0-5][0-9]$/;
+const jourReel = (date) => {
+  const d = new Date(0);
+  const [a, m, j] = date.split("-").map(Number);
+  d.setUTCFullYear(a, m - 1, j);
+  return d.getUTCFullYear() === a && d.getUTCMonth() === m - 1 && d.getUTCDate() === j;
+};
+
+// { ok: true, instant, ajustement, date, heure, fuseau } ou { ok: false, code }.
+// `fuseau` : fuseau effectif de la marque (déjà choisi par l'appelant).
+export function programmation(item, fuseau) {
+  const date = item?.date;
+  const heure = item?.heure;
+  const P = PROBLEMES_PROGRAMMATION;
+  if (date == null || date === "") return { ok: false, code: P.DATE_ABSENTE };
+  if (heure == null || heure === "") return { ok: false, code: P.HEURE_ABSENTE };
+  if (typeof date !== "string" || typeof heure !== "string" || !FORME_DATE.test(date) || !FORME_HEURE.test(heure) || !jourReel(date)) {
+    return { ok: false, code: P.DATE_HEURE_INVALIDE };
+  }
+  let r;
+  try {
+    r = instantCivil(date, heure, fuseau);
+  } catch (err) {
+    if (err instanceof ErreurTemps) return { ok: false, code: P.FUSEAU_INCOHERENT };
+    throw err;
+  }
+  if (r === null) return { ok: false, code: P.HORS_DOMAINE };
+  return { ok: true, instant: r.instant, ajustement: r.ajustement, date: r.date, heure: r.heure, fuseau };
+}
+
+// Ancien calcul (avant F2c-2), reproduit à l'identique pour le rapport de
+// comparaison uniquement : heure du FUSEAU DU PROCESSUS (variable TZ), 09:00
+// si l'heure est vide. Instant (ms) ou null si jamais dû.
+export function ancienneProgrammation(item) {
+  if (!item?.date) return null;
+  const t = new Date(`${item.date}T${item.heure || "09:00"}`).getTime();
+  return Number.isNaN(t) ? null : t;
+}
+
+export const CATEGORIES_PROGRAMMATION = Object.freeze({
+  INSTANT_CHANGE: "INSTANT_CHANGE",
+  DEVIENT_NON_PUBLIABLE: "DEVIENT_NON_PUBLIABLE",
+  DATE_HEURE_ABSENTE_OU_INVALIDE: "DATE_HEURE_ABSENTE_OU_INVALIDE",
+  INCHANGE: "INCHANGE",
+});
+
+// Contenu approuvé (hors démonstration) : comparaison de l'ancien et du nouveau
+// calcul. null pour tout autre contenu. Un contenu programmable n'est retenu
+// que si l'un des deux instants est à venir ; un contenu non programmable est
+// toujours retenu (il ne partira jamais sans correction).
+export function comparerProgrammation(item, fuseau, maintenant) {
+  if (!item || item.statut !== "approuvé" || item.demo === true) return null;
+  const C = CATEGORIES_PROGRAMMATION;
+  const ancien = ancienneProgrammation(item);
+  const nouveau = programmation(item, fuseau);
+  const now = maintenant instanceof Date ? maintenant.getTime() : maintenant;
+  if (!nouveau.ok) {
+    return { categorie: ancien !== null ? C.DEVIENT_NON_PUBLIABLE : C.DATE_HEURE_ABSENTE_OU_INVALIDE, code: nouveau.code, ancien, nouveau };
+  }
+  const aVenir = nouveau.instant > now || (ancien !== null && ancien > now);
+  if (!aVenir || ancien === nouveau.instant) return { categorie: C.INCHANGE, ancien, nouveau };
+  return { categorie: C.INSTANT_CHANGE, ancien, nouveau };
+}
+
+const LIBELLES_PROBLEME = {
+  DATE_ABSENTE: "date absente",
+  HEURE_ABSENTE: "heure absente",
+  DATE_HEURE_INVALIDE: "date ou heure invalide",
+  HORS_DOMAINE: "date hors de la période gérée (1970-2099)",
+  FUSEAU_INCOHERENT: "heure incalculable de façon sûre dans ce fuseau",
+};
+export const libelleProbleme = (code) => LIBELLES_PROBLEME[code] || "problème de programmation";
+
+const isoUtc = (t) => `${new Date(t).toISOString().slice(0, 16).replace("T", " ")} UTC`;
+
+// Rapport de migration F2c-2 (démarrage du serveur et scripts/liste-programmation.mjs,
+// mêmes lignes). `marques` : [{ id, nom, calendrier, profil }] ou [{ id, nom, erreur }].
+// `fuseauProcessus` : fuseau du processus, qui fixe l'ancien calcul.
+// Le fuseau effectif d'une marque est fourni par `fuseauDe(profil)`.
+export function rapportProgrammation(marques, maintenant, fuseauProcessus, fuseauDe) {
+  const C = CATEGORIES_PROGRAMMATION;
+  const lignes = [];
+  const compte = { [C.INSTANT_CHANGE]: 0, [C.DEVIENT_NON_PUBLIABLE]: 0, [C.DATE_HEURE_ABSENTE_OU_INVALIDE]: 0, illisibles: 0 };
+  for (const m of marques) {
+    if (m.erreur) {
+      compte.illisibles++;
+      lignes.push(`${m.nom} : rapport impossible (profil ou calendrier illisible). Aucune publication programmée pour cette marque tant que ses données ne sont pas lisibles.`);
+      continue;
+    }
+    const fuseau = fuseauDe(m.profil);
+    for (const item of Array.isArray(m.calendrier) ? m.calendrier : []) {
+      const c = comparerProgrammation(item, fuseau, maintenant);
+      if (!c || c.categorie === C.INCHANGE) continue;
+      compte[c.categorie]++;
+      const quoi = `${m.nom} — « ${String(item.sujet ?? "")} » (${String(item.plateforme ?? "")}, programmé ${item.date ? String(item.date) : "sans date"} ${item.heure ? String(item.heure) : "sans heure"})`;
+      const avant = c.ancien === null ? "jamais publié" : `${isoUtc(c.ancien)} [heure du serveur, fuseau ${fuseauProcessus}]`;
+      const apres = c.nouveau.ok
+        ? `${c.nouveau.date} ${c.nouveau.heure} [fuseau de la marque ${fuseau}] = ${isoUtc(c.nouveau.instant)}${c.nouveau.ajustement === "inexistante" ? " (heure inexistante ce jour-là, ajustée)" : ""}`
+        : `jamais publié : ${libelleProbleme(c.code)} [fuseau de la marque ${fuseau}]`;
+      lignes.push(`${c.categorie} : ${quoi}\n      avant : ${avant}\n      après : ${apres}`);
+    }
+  }
+  const total = compte[C.INSTANT_CHANGE] + compte[C.DEVIENT_NON_PUBLIABLE] + compte[C.DATE_HEURE_ABSENTE_OU_INVALIDE];
+  const entete = total === 0 && compte.illisibles === 0
+    ? "Programmation (F2c-2) : aucun contenu approuvé concerné par le nouveau calcul."
+    : `Programmation (F2c-2) : ${total} contenu(s) approuvé(s) concerné(s) — instant modifié : ${compte[C.INSTANT_CHANGE]}, devient non publiable : ${compte[C.DEVIENT_NON_PUBLIABLE]}, date ou heure absente ou invalide : ${compte[C.DATE_HEURE_ABSENTE_OU_INVALIDE]}${compte.illisibles ? `, marque(s) illisible(s) : ${compte.illisibles}` : ""}. Aucun statut n'a été modifié.`;
+  return { entete, lignes, total, compte };
+}
+
+// Données du rapport, lues par `lire(nom, marque)` (store.read) : liste des
+// marques, puis calendrier et profil de chacune. Lecture seule.
+export function donneesRapport(lire) {
+  const marques = lire("brands");
+  return (Array.isArray(marques) ? marques : []).map((b) => {
+    const id = String(b?.id ?? "");
+    const nom = String(b?.nom ?? id);
+    try {
+      const profil = lire("profile", id);
+      if (!profil || typeof profil !== "object" || Array.isArray(profil)) throw new Error("profil illisible");
+      return { id, nom, profil, calendrier: lire("calendar", id) };
+    } catch {
+      return { id, nom, erreur: true };
+    }
+  });
 }

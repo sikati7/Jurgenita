@@ -560,7 +560,21 @@ test("Chromium F10 : demande enregistrée → contenu modifié par l'agence sign
     const base = await s.pret;
     const o = await outils(base, s);
     const id = await o.soumettre({ sujet: "Soldes", legende: "Texte initial" });
-    await o.soumettre({ sujet: "Sans date", date: "" });
+    // F2c-2 (Q1) : un NOUVEL envoi au client sans date, ou sans heure, est refusé (400, rien n'est écrit)…
+    for (const manque of [{ date: "" }, { heure: "" }]) {
+      const c = await o.admin("POST", "/api/calendar", { date: "2027-02-10", heure: "10:00", plateforme: "Instagram", format: "Photo", sujet: "Refusé", legende: "L", image_url: "", ...manque });
+      assert.equal(c.status, 200, c.texte);
+      const avantRefus = lire(s.calendrier());
+      assert.equal((await o.admin("POST", "/api/calendar/update", { id: c.json.id, statut: "en validation" })).status, 400);
+      assert.equal(lire(s.calendrier()), avantRefus, "rien n'est écrit");
+    }
+    // … mais une ANCIENNE donnée sans date, déjà en validation (antérieure à F2c-2), s'affiche « Date à définir ».
+    {
+      const f = s.calendrier();
+      const cal = JSON.parse(lire(f));
+      cal.push({ id: "ancien-sans-date", date: "", heure: "10:00", plateforme: "Instagram", format: "Photo", sujet: "Sans date", legende: "Légende", image_url: "", statut: "en validation" });
+      fs.writeFileSync(f, JSON.stringify(cal));
+    }
     const g = await o.generer();
     const page = await ouvrirPage(navigateur, base, g);
     await carte(page, "Sans date").locator("text=Date à définir").waitFor();

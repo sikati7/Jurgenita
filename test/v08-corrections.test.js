@@ -52,7 +52,7 @@ after(() => {
 });
 beforeEach(() => { Object.assign(meta, { attente: 0, appels: [] }); });
 
-const MAINTENANT = new Date("2026-06-01T12:00:00");
+const MAINTENANT = new Date("2026-06-01T12:00:00Z");
 const base = (id, extra = {}) => ({ id, date: "2026-01-01", heure: "10:00", plateforme: "Facebook", format: "Post", sujet: `Sujet ${id}`, legende: `Légende ${id}`, image_url: "", statut: "approuvé", ...extra });
 const approuve = (x, par = "client") => ({ ...x, approbation: nouvelleApprobation(x, par) });
 const lire = () => JSON.parse(fs.readFileSync(path.join(process.env.JURGENITA_RUNTIME_DIR, "brands", BRAND, "calendar.json"), "utf8"));

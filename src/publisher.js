@@ -27,7 +27,8 @@ import { randomUUID } from "node:crypto";
 import * as brands from "./brands.js";
 import * as sources from "./sources.js";
 import * as meta from "./connectors/meta.js";
-import { approbationValide, statutApresRetrait } from "./approbation.js";
+import { approbationValide, statutApresRetrait, programmation, libelleProbleme } from "./approbation.js";
+import { fuseauMarque } from "./temps.js";
 import * as store from "./store.js";
 import * as registre from "./registre-publications.js";
 import { redact } from "./redact.js";
@@ -287,7 +288,72 @@ export function verifierModification(brand, id, changes = {}) {
   if (STATUTS_PUBLICATION.includes(changes.statut)) throw erreur(400, "Ce statut est posé uniquement par la publication");
 }
 
-const due = (item, now) => item.statut === "approuvé" && item.date && new Date(`${item.date}T${item.heure || "09:00"}`) <= now;
+// F2c-2 : un contenu approuvé est dû quand l'instant de sa date et de son heure,
+// lues dans le fuseau de SA marque (src/temps.js), est passé. Aucune heure de
+// remplacement : sans date ou heure valides, il n'est jamais dû (D-d).
+const aPublier = (item, fuseau, now) => {
+  if (item?.statut !== "approuvé") return false;
+  const p = programmation(item, fuseau);
+  return p.ok && p.instant <= now.getTime();
+};
+
+// Ligne ajoutée aux messages quand l'heure programmée n'existait pas ce jour-là.
+function noteAjustement(item, fuseau) {
+  const p = programmation(item, fuseau);
+  if (!p.ok || p.ajustement !== "inexistante") return "";
+  return `\n\nL'heure programmée de ${item.heure} n'existe pas ce jour-là. L'horaire a été ajusté à ${p.heure}${p.date !== item.date ? ` le ${p.date}` : ""}.`;
+}
+
+// Fuseau effectif d'une marque, ou null si son profil est illisible (Q2 :
+// jamais de repli sur Africa/Douala dans ce cas). Profil lisible sans fuseau
+// valide : Africa/Douala (D-a).
+function fuseauDeLaMarque(marque) {
+  try {
+    const profil = store.read("profile", marque);
+    if (!profil || typeof profil !== "object" || Array.isArray(profil)) return null;
+    return fuseauMarque(profil.fuseau);
+  } catch {
+    return null;
+  }
+}
+
+// Signalements (F2c-2) : une fois par clé (marque, contenu, date, heure, fuseau
+// effectif, code du problème), en mémoire pour ce processus. Console : écrite
+// une fois. Telegram : réessayé au passage suivant tant que l'envoi échoue
+// (notify qui lève ou renvoie false) ; jamais bloquant pour les autres marques.
+const signalements = new Map(); // clé → { marque, telegram: boolean }
+const cleSignalement = (...parties) => JSON.stringify(parties);
+
+async function signaler(cle, marque, texte, notify) {
+  let etat = signalements.get(cle);
+  const nouveau = !etat;
+  if (nouveau) {
+    console.warn(`  ⚠ ${texte}`);
+    etat = { marque, telegram: false };
+    signalements.set(cle, etat);
+  }
+  if (!etat.telegram) {
+    try {
+      etat.telegram = (await notify(texte)) !== false;
+    } catch {
+      etat.telegram = false;
+    }
+  }
+  return nouveau;
+}
+
+// Oubli des clés qui ne correspondent plus à un problème actuel : contenu
+// corrigé, redevenu programmable, plus approuvé, supprimé ; marque supprimée ;
+// profil redevenu lisible. Les clés d'une marque non examinée à ce passage
+// (profil illisible) sont gardées.
+function purgerSignalements(actives, marquesExaminees, marquesExistantes) {
+  for (const [cle, etat] of signalements) {
+    if (actives.has(cle)) continue;
+    if (!marquesExistantes.has(etat.marque) || marquesExaminees.has(etat.marque)) signalements.delete(cle);
+  }
+}
+export const _signalementsPourTests = () => new Map(signalements);
+export const _reinitialiserSignalementsPourTests = () => signalements.clear();
 
 // Appelé chaque minute. `notify` reçoit un texte à envoyer sur Telegram.
 //
@@ -303,8 +369,32 @@ export async function tick(notify = async () => {}, now = new Date()) {
     await notify(`⚠ ${r.nom} — publication interrompue sur ${r.plateforme} : « ${r.sujet} ». Vérifiez si elle est en ligne avant toute nouvelle tentative.`);
     done.push({ marque: r.marque, id: r.id, statut: A_VERIFIER });
   }
-  for (const brand of brands.list()) {
-    const ids = [...new Set(sources.calendar(brand.id).filter((x) => due(x, now)).map((x) => x.id))];
+  const marquesListe = brands.list();
+  const actives = new Set();
+  const examinees = new Set();
+  for (const brand of marquesListe) {
+    const fuseau = fuseauDeLaMarque(brand.id);
+    if (fuseau === null) {
+      // Q2 : profil illisible → rien n'est publié pour cette marque à ce passage.
+      const cle = cleSignalement(brand.id, "PROFIL_ILLISIBLE");
+      actives.add(cle);
+      if (await signaler(cle, brand.id, `${brand.nom} — profil illisible : aucune publication programmée pour cette marque tant qu'il n'est pas réparé (rien n'a été modifié).`, notify)) {
+        done.push({ marque: brand.id, statut: null, probleme: "PROFIL_ILLISIBLE" });
+      }
+      continue;
+    }
+    examinees.add(brand.id);
+    const calendrier = sources.calendar(brand.id);
+    for (const x of calendrier) {
+      if (x?.statut !== "approuvé") continue;
+      const p = programmation(x, fuseau);
+      if (p.ok) continue;
+      const cle = cleSignalement(brand.id, x.id, x.date ?? null, x.heure ?? null, fuseau, p.code);
+      actives.add(cle);
+      const texte = `${brand.nom} — « ${x.sujet} » (${x.plateforme}) est approuvé mais ne sera pas publié : ${libelleProbleme(p.code)} (fuseau ${fuseau}). Corrigez sa date et son heure dans le calendrier.`;
+      if (await signaler(cle, brand.id, texte, notify)) done.push({ marque: brand.id, id: x.id, statut: "approuvé", probleme: p.code });
+    }
+    const ids = [...new Set(calendrier.filter((x) => aPublier(x, fuseau, now)).map((x) => x.id))];
     for (const id of ids) {
       let item;
       try {
@@ -312,19 +402,20 @@ export async function tick(notify = async () => {}, now = new Date()) {
       } catch {
         continue; // identifiant en double : rien n'est touché
       }
-      if (!item || !due(item, now)) continue;
+      if (!item || !aPublier(item, fuseau, now)) continue;
+      const note = noteAjustement(item, fuseau);
       // Les contenus de démonstration ne partent jamais sur un vrai compte.
       if (item.demo) {
-        const fait = sources.updateCalendarItemIf(brand.id, id, (x) => x.demo && due(x, now), { statut: "à publier manuellement" });
+        const fait = sources.updateCalendarItemIf(brand.id, id, (x) => x.demo && aPublier(x, fuseau, now), { statut: "à publier manuellement" });
         if (fait) {
-          await notify(`⏰ ${brand.nom} — c'est l'heure de publier sur ${item.plateforme} : « ${item.sujet} »\n\n${item.legende || ""}`);
+          await notify(`⏰ ${brand.nom} — c'est l'heure de publier sur ${item.plateforme} : « ${item.sujet} »\n\n${item.legende || ""}${note}`);
           done.push({ marque: brand.id, id, statut: "à publier manuellement" });
         }
         continue;
       }
       try {
         await publishNow(brand.id, id);
-        await notify(`✅ ${brand.nom} — publié sur ${item.plateforme} : « ${item.sujet} »`);
+        await notify(`✅ ${brand.nom} — publié sur ${item.plateforme} : « ${item.sujet} »${note}`);
         done.push({ marque: brand.id, id, statut: "publié" });
       } catch (err) {
         // V-08 : approbation absente ou périmée → publishNow a renvoyé le contenu en validation.
@@ -339,7 +430,7 @@ export async function tick(notify = async () => {}, now = new Date()) {
         if (err.nonConnecte) {
           const fait = sources.updateCalendarItemIf(brand.id, id, (x) => x.statut === "approuvé" && approbationValide(x), { statut: "à publier manuellement" });
           if (fait) {
-            await notify(`⏰ ${brand.nom} — c'est l'heure de publier sur ${item.plateforme} : « ${item.sujet} »\n\n${item.legende || ""}`);
+            await notify(`⏰ ${brand.nom} — c'est l'heure de publier sur ${item.plateforme} : « ${item.sujet} »\n\n${item.legende || ""}${note}`);
             done.push({ marque: brand.id, id, statut: "à publier manuellement" });
           }
           continue;
@@ -355,5 +446,6 @@ export async function tick(notify = async () => {}, now = new Date()) {
       }
     }
   }
+  purgerSignalements(actives, examinees, new Set(marquesListe.map((b) => b.id)));
   return done;
 }

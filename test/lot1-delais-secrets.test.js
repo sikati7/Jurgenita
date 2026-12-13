@@ -93,7 +93,7 @@ beforeEach(() => {
 });
 
 const HIER = "2026-01-01";
-const MAINTENANT = new Date("2026-06-01T12:00:00");
+const MAINTENANT = new Date("2026-06-01T12:00:00Z");
 const contenu = (id) => {
   const x = { id, date: HIER, heure: "10:00", plateforme: "Facebook", format: "Post", sujet: `Sujet ${id}`, legende: `Légende ${id}`, image_url: "", statut: "approuvé" };
   return { ...x, approbation: nouvelleApprobation(x, "agence") };

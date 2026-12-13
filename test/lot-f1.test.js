@@ -140,7 +140,7 @@ test("F1-D1 : le serveur et l'outil de l'agent passent par le module isolé", ()
 // ===========================================================================
 
 const HIER = "2026-01-01";
-const MAINTENANT = new Date("2026-06-01T12:00:00");
+const MAINTENANT = new Date("2026-06-01T12:00:00Z");
 const contenu = (id, extra = {}, par = "agence") => {
   const x = { id, date: HIER, heure: "10:00", plateforme: "TikTok", format: "Vidéo", sujet: `Sujet ${id}`, legende: `Légende ${id}`, image_url: "", statut: "à publier manuellement", ...extra };
   return "approbation" in extra ? x : { ...x, approbation: nouvelleApprobation(x, par) };

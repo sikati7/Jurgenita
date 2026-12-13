@@ -296,7 +296,7 @@ test("V-12 restauration (C-1) : un contenu publié depuis la sauvegarde reste pu
   assert.ok(!item(ID.x2), "déjà publié (registre) : jamais ramené au statut approuvé");
   assert.equal(r2.details.contenus_deja_publies_non_ramenes, 1);
   // Aucune republication automatique.
-  await publisher.tick(async () => {}, new Date("2026-06-01T12:00:00"));
+  await publisher.tick(async () => {}, new Date("2026-06-01T12:00:00Z"));
   assert.equal(reseau.appels, appels);
 });
 
@@ -336,7 +336,7 @@ test("V-12 restauration (V-04) : « publication en cours » dans une sauvegarde 
   assert.equal(maintenance.verifierSauvegarde(id).ok, true);
   await operation({ operation: "restauration", sauvegarde: id });
   assert.equal(item(ID.z1).statut, "à vérifier");
-  await publisher.tick(async () => {}, new Date("2026-06-01T12:00:00"));
+  await publisher.tick(async () => {}, new Date("2026-06-01T12:00:00Z"));
   assert.equal(reseau.appels, 0);
 });
 
@@ -384,7 +384,7 @@ test("V-12 concurrence : pendant la maintenance, écritures, publications, véri
     assert.throws(() => store.write("notes", [], BRAND), (e) => e.status === 409);
     await rejet(publisher.publishNow(BRAND, "c1"), 409);
     assert.throws(() => publisher.resolveUncertain(BRAND, "c2", { publie: false }), (e) => e.status === 409);
-    assert.deepEqual(await publisher.tick(async () => {}, new Date("2026-06-01T12:00:00")), []);
+    assert.deepEqual(await publisher.tick(async () => {}, new Date("2026-06-01T12:00:00Z")), []);
     assert.throws(() => store.debutMaintenance("autre"), (e) => e.status === 409);
     await rejet(() => maintenance.preparer({ operation: "reinitialisation", perimetre: "TOUT" }), 409, /déjà en cours/);
   } finally { store.finMaintenance(); }
