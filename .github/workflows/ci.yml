@@ -78,3 +78,79 @@ jobs:
           $restes = @(Get-ChildItem -LiteralPath $tmp -Force | Where-Object { $_.Name -eq 'secret-permissions-backups' -or $_.Name -match '^jurgenita-.*sauvegardes' })
           if ($restes.Count -gt 0) { Write-Output ('Restes dans ' + $tmp + ' : ' + (($restes | ForEach-Object Name) -join ', ')); exit 1 }
           Write-Output ('Aucune sauvegarde de test laissée dans ' + $tmp + '.')
+
+  # J2.0-01A : tests d'intégration PostgreSQL contre un vrai serveur de test
+  # (service jetable de la CI). Ils doivent TOUS tourner ici : nombre exact
+  # attendu, aucun ignoré. Mot de passe fictif, propre à ce service.
+  postgresql:
+    name: PostgreSQL ${{ matrix.postgres }} · Node ${{ matrix.node }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - node: 20
+            postgres: 16
+          - node: 22
+            postgres: 16
+          - node: 22
+            postgres: 18
+    services:
+      postgres:
+        image: postgres:${{ matrix.postgres }}
+        env:
+          POSTGRES_USER: jurgenita_test
+          POSTGRES_PASSWORD: motdepasse-fictif-ci-0001
+          POSTGRES_DB: jurgenita_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U jurgenita_test -d jurgenita_test"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    env:
+      JURGENITA_TEST_DATABASE_URL: postgres://jurgenita_test:motdepasse-fictif-ci-0001@127.0.0.1:5432/jurgenita_test
+      TESTS_PG_ATTENDUS: 18
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci
+      - run: npm run check
+      - name: Tests d'intégration PostgreSQL réellement exécutés
+        shell: bash
+        run: |
+          set -o pipefail
+          npm run test:pg | tee pg-tests.txt
+          for attendu in "# tests $TESTS_PG_ATTENDUS" "# pass $TESTS_PG_ATTENDUS" "# fail 0" "# skipped 0" "# cancelled 0"; do
+            grep -qx "$attendu" pg-tests.txt || { echo "Ligne attendue absente : $attendu"; exit 1; }
+          done
+      # Suite complète avec la base de test : les tests PostgreSQL y tournent
+      # aussi (aucun n'est ignoré faute de base).
+      - name: Suite complète avec PostgreSQL
+        shell: bash
+        run: |
+          set -o pipefail
+          npm test | tee suite.txt
+          grep -qx "# fail 0" suite.txt
+          if grep -E "# SKIP JURGENITA_TEST_DATABASE_URL" suite.txt; then echo "Tests PostgreSQL ignorés"; exit 1; fi
+      # Commandes de migration de bout en bout (base jetable de la CI).
+      - name: Commandes de migration (appliquer, état, annuler)
+        shell: bash
+        env:
+          DATABASE_URL: ${{ env.JURGENITA_TEST_DATABASE_URL }}
+        run: |
+          set -o pipefail
+          npm run db:etat
+          npm run db:migrer | tee migrer.txt
+          grep -q "Appliquée(s) : 0001_socle-agences" migrer.txt
+          npm run db:etat | tee etat.txt
+          grep -q "appliquée   0001_socle-agences" etat.txt
+          if npm run db:annuler -- --confirmer; then echo "annuler sans --cible aurait dû échouer"; exit 1; fi
+          if npm run db:annuler -- --confirmer --cible autre.invalid:5432/jurgenita_test; then echo "mauvaise cible acceptée"; exit 1; fi
+          npm run db:annuler -- --confirmer --cible 127.0.0.1:5432/jurgenita_test | tee annuler.txt
+          grep -q "Annulée(s) : 0001_socle-agences" annuler.txt
+          if grep -q "motdepasse-fictif-ci-0001" migrer.txt etat.txt annuler.txt; then echo "mot de passe affiché"; exit 1; fi
