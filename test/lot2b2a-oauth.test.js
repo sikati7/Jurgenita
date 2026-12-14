@@ -166,10 +166,47 @@ function lancer(nom, env = {}) {
   });
   s.proxyPort = s.pret.then(() => Number(sortie.match(/Point d'écoute du reverse proxy : \S+:(\d+)/)?.[1]));
   s.sortie = () => sortie;
+  s.proc = proc;
+  s.ferme = false;
+  proc.on("close", () => { s.ferme = true; }); // flux de sortie entièrement lus
   s.appels = () => (fs.existsSync(s.appelsFichier) ? lire(s.appelsFichier).trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
   s.jeton = path.join(s.secrets, "google-token.json");
   s.arreter = () => { if (proc.exitCode === null) proc.kill(); return s.fin; };
   return s;
+}
+
+// Attend qu'un motif apparaisse dans la sortie du serveur (stdout + stderr).
+// Le journal arrive par un tube, indépendamment de la réponse HTTP : il peut
+// être lu juste après elle (course observée en CI, run n° 66). L'attente est
+// événementielle : elle se termine dès l'arrivée du motif, échoue après
+// `delai` ms ou à l'arrêt du serveur sans le motif, avec la sortie complète.
+function attendreSortie(s, motif, delai = 5000) {
+  if (motif.test(s.sortie())) return Promise.resolve();
+  const echec = (raison) => new assert.AssertionError({ message: `${raison} : ${motif} absent de la sortie du serveur.\nSortie complète :\n${s.sortie()}` });
+  if (s.ferme) return Promise.reject(echec("serveur déjà arrêté"));
+  return new Promise((resolve, reject) => {
+    const { proc } = s;
+    let minuteur;
+    const nettoyer = () => {
+      clearTimeout(minuteur);
+      proc.stdout.off("data", verifier);
+      proc.stderr.off("data", verifier);
+      proc.off("close", ferme);
+    };
+    // Les écouteurs de lancer() sont inscrits avant : la sortie contient déjà le morceau reçu.
+    function verifier() {
+      if (motif.test(s.sortie())) { nettoyer(); resolve(); }
+    }
+    function ferme() {
+      nettoyer();
+      if (motif.test(s.sortie())) resolve();
+      else reject(echec("serveur arrêté"));
+    }
+    minuteur = setTimeout(() => { nettoyer(); reject(echec(`délai de ${delai} ms dépassé`)); }, delai);
+    proc.stdout.on("data", verifier);
+    proc.stderr.on("data", verifier);
+    proc.on("close", ferme);
+  });
 }
 
 // Reverse proxy de test (HTTPS terminé « en amont » : Host public et X-Forwarded-Proto: https).
@@ -268,6 +305,8 @@ test("serveur V-20 : retours refusés (sans cookie, cookie d'une autre connexion
     }
     assert.deepEqual(s.appels(), [], "aucun appel à Google (ni échange, ni révocation)");
     assert.equal(lire(s.jeton), ancien, "jeton enregistré inchangé");
+    await attendreSortie(s, /retour de connexion refusé : cookie de connexion absent/);
+    await attendreSortie(s, /retour de connexion refusé : cookie de connexion d'une autre connexion/);
     assert.match(s.sortie(), /retour de connexion refusé : cookie de connexion absent/);
     assert.match(s.sortie(), /retour de connexion refusé : cookie de connexion d'une autre connexion/);
     assert.ok(!s.sortie().includes(a.state) && !s.sortie().includes(c.nonceCookie.split("=")[1]), "ni state ni nonce dans le journal");
@@ -325,6 +364,7 @@ test("serveur V-20 : derrière le reverse proxy — adresse de retour JURGENITA_
     const local = await retour(base, g.state, `jurgenita_oauth=${nonce}`);
     assert.match(local.texte, REFUS);
     assert.deepEqual(s.appels(), []);
+    await attendreSortie(s, /retour de connexion refusé : adresse de retour différente/);
     assert.match(s.sortie(), /retour de connexion refusé : adresse de retour différente/);
 
     // Nouvelle connexion, retour par le proxy : accepté, échange avec l'adresse publique.

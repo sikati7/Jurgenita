@@ -1,0 +1,4 @@
+# Migrations SQL : toujours extraites en LF (y compris sous Windows avec
+# core.autocrlf), pour que le SQL exécuté et son empreinte SHA-256 soient
+# identiques sur tous les systèmes (docs/postgresql.md, section 4).
+migrations/*.sql text eol=lf
